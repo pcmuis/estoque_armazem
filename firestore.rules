@@ -136,13 +136,13 @@ service cloud.firestore {
         && item.keys().hasOnly([
           'name', 'code', 'description', 'category', 'itemType', 'trackingMode', 'unit',
           'quantity', 'minimumStock', 'stockStatus', 'rackNumber', 'shelfNumber',
-          'locationNote', 'imageUrl', 'imageUrls', 'imageObjectKey', 'customFields', 'active',
+          'locationNote', 'imageUrl', 'imageUrls', 'imageObjectKeys', 'imageObjectKey', 'customFields', 'active',
           'searchTokens', 'updatedAt', 'createdAt', 'createdByUid', 'codeKey', 'lastMovementId'
         ])
         && item.keys().hasAll([
           'name', 'code', 'description', 'category', 'itemType', 'trackingMode', 'unit',
           'quantity', 'minimumStock', 'stockStatus', 'rackNumber', 'shelfNumber',
-          'locationNote', 'imageUrl', 'imageUrls', 'imageObjectKey', 'customFields', 'active',
+          'locationNote', 'imageUrl', 'imageUrls', 'imageObjectKeys', 'imageObjectKey', 'customFields', 'active',
           'searchTokens', 'updatedAt', 'createdAt', 'createdByUid', 'codeKey'
         ])
         && item.createdByUid == request.auth.uid
@@ -161,6 +161,7 @@ service cloud.firestore {
         && item.locationNote is string && item.locationNote.size() <= 100
         && item.imageUrl is string
         && item.imageUrls is list && item.imageUrls.size() <= 6
+        && item.imageObjectKeys is list && item.imageObjectKeys.size() == item.imageUrls.size()
         && item.imageObjectKey == ''
         && item.customFields is list && item.customFields.size() <= 30
         && item.searchTokens is list && item.searchTokens.size() <= 300
@@ -194,7 +195,7 @@ service cloud.firestore {
         && item.diff(resource.data).affectedKeys().hasOnly([
           'name', 'code', 'description', 'category', 'itemType', 'trackingMode', 'unit',
           'minimumStock', 'stockStatus', 'rackNumber', 'shelfNumber', 'locationNote',
-          'imageUrl', 'imageUrls', 'imageObjectKey', 'customFields', 'active',
+          'imageUrl', 'imageUrls', 'imageObjectKeys', 'imageObjectKey', 'customFields', 'active',
           'searchTokens', 'updatedAt', 'codeKey'
         ])
         && item.name is string && item.name.size() > 0 && item.name.size() <= 120
@@ -212,6 +213,7 @@ service cloud.firestore {
         && item.locationNote is string && item.locationNote.size() <= 100
         && item.imageUrl is string
         && item.imageUrls is list && item.imageUrls.size() <= 6
+        && item.imageObjectKeys is list && item.imageObjectKeys.size() == item.imageUrls.size()
         && item.imageObjectKey == ''
         && item.customFields is list && item.customFields.size() <= 30
         && item.searchTokens is list && item.searchTokens.size() <= 300

@@ -1,6 +1,6 @@
 # Controle de estoque
 
-Sistema mobile-first em Svelte 5 + TypeScript, usando somente Firebase Authentication e Cloud Firestore. O fluxo da aplicação não chama Cloud Functions nem Cloudflare R2.
+Sistema mobile-first em Svelte 5 + TypeScript, usando Firebase Authentication, Cloud Firestore e Cloudflare R2 para imagens.
 
 ## Configuração local
 
@@ -13,6 +13,18 @@ VITE_FIREBASE_PROJECT_ID=...
 VITE_FIREBASE_APP_ID=...
 VITE_FIREBASE_MESSAGING_SENDER_ID=...
 ```
+
+No Vercel, configure também estas variáveis de ambiente para as funções de servidor (não use o prefixo `VITE_`):
+
+```env
+R2_ACCESS_KEY_ID=...
+R2_SECRET_ACCESS_KEY=...
+R2_ACCOUNT_ID=...
+R2_BUCKET=...
+R2_PUBLIC_BASE_URL=https://...
+```
+
+O bucket R2 precisa estar acessível pelo domínio HTTPS configurado em `R2_PUBLIC_BASE_URL`. As chaves R2 são usadas somente pelas funções `/api/images/*` do Vercel; nunca as inclua no frontend. As funções validam o token Firebase e confirmam que o perfil administrativo ou de funcionário está ativo antes de acessar o bucket.
 
 No Firebase Console, habilite **Authentication > Sign-in method > E-mail/senha** e crie o banco em **Firestore Database**. Depois, na raiz deste repositório, publique as regras e índices:
 
@@ -44,7 +56,7 @@ Mantenedores podem consultar itens ativos, cadastrar materiais, editar os dados 
 
 ## Imagens
 
-Cada item aceita até seis imagens, comprimidas no navegador (até 80 KiB por imagem) e armazenadas como dados no próprio documento do Firestore. Não é necessário configurar Cloud Storage ou R2 para esse fluxo.
+Cada item aceita até seis imagens, comprimidas no navegador (até 55 KiB por imagem) e enviadas ao R2 pelas funções de servidor do Vercel. O Firestore guarda apenas a URL pública e a chave do objeto para possibilitar a remoção. Imagens antigas em formato base64 são migradas automaticamente para o R2 quando o item é salvo novamente.
 
 ## Executar
 

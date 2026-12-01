@@ -9,18 +9,18 @@
   import type { QueryDocumentSnapshot } from 'firebase/firestore';
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
-    deleteItem, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
-    saveEmployee, saveItem, signInAdmin, signInEmployee, signOutUser, uploadOptimizedImage
+    deleteItem, deleteStoredImages, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
+    saveEmployee, saveItem, signInAdmin, signInEmployee, signOutUser, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
 
   type UserRole = 'admin' | 'employee' | null;
   type Page = 'overview' | 'items' | 'employees' | 'movements';
-  type ItemDraft = Omit<InventoryItem, 'id' | 'searchTokens' | 'createdAt' | 'updatedAt' | 'imageUrls'> & { imageUrls: string[] };
+  type ItemDraft = Omit<InventoryItem, 'id' | 'searchTokens' | 'createdAt' | 'updatedAt' | 'imageUrls' | 'imageObjectKeys'> & { imageUrls: string[]; imageObjectKeys: string[] };
   const emptyItem = () => ({
     name: '', code: '', description: '', category: '', itemType: 'piece' as const,
     trackingMode: 'quantity' as const, unit: 'UN', quantity: 0, minimumStock: 0,
-    rackNumber: '', shelfNumber: '', locationNote: '', imageUrl: '', imageUrls: [] as string[], imageObjectKey: '',
+    rackNumber: '', shelfNumber: '', locationNote: '', imageUrl: '', imageUrls: [] as string[], imageObjectKeys: [] as string[], imageObjectKey: '',
     customFields: [] as CustomField[], active: true
   });
 
@@ -61,6 +61,8 @@
   let pendingMovementFingerprint = $state('');
   let movementReason = $state('');
   let itemDialog = $state(false);
+  let imageZoom = $state(false);
+  let imageZoomScale = $state(1);
   let employeeDialog = $state(false);
   let adminMovementDialog = $state(false);
   let adminMovementItem = $state<InventoryItem | null>(null);
@@ -85,7 +87,7 @@
       authLoading = false;
       return;
     }
-    return onAuthStateChanged(auth, async (currentUser) => {
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
     user = currentUser;
     userRole = null;
     employee = null;
@@ -124,6 +126,11 @@
       authLoading = false;
     }
     });
+    window.addEventListener('popstate', handleBrowserBack);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('popstate', handleBrowserBack);
+    };
   });
 
   $effect(() => {
@@ -309,6 +316,9 @@
       minimumStock: item.minimumStock, rackNumber: item.rackNumber, shelfNumber: item.shelfNumber,
       locationNote: item.locationNote, imageUrl: item.imageUrl,
       imageUrls: item.imageUrls?.length ? [...item.imageUrls] : item.imageUrl ? [item.imageUrl] : [],
+      imageObjectKeys: item.imageObjectKeys?.length === (item.imageUrls?.length ?? 0)
+        ? [...item.imageObjectKeys]
+        : (item.imageUrls?.length ? item.imageUrls : item.imageUrl ? [item.imageUrl] : []).map(() => ''),
       imageObjectKey: item.imageObjectKey,
       customFields: item.customFields.map((field) => ({ ...field })), active: item.active
     };
@@ -318,6 +328,43 @@
     selectedImageIndex = 0;
     selectedItem = null;
     itemDialog = true;
+  }
+
+  function openItemDetails(item: InventoryItem) {
+    selectedItem = item;
+    selectedImageIndex = 0;
+    clearMessages();
+    window.history.pushState({ inventoryItemId: item.id }, '', `#item-${encodeURIComponent(item.id)}`);
+  }
+
+  function handleBrowserBack(event: PopStateEvent) {
+    if (event.state?.imageZoom && selectedItem) {
+      imageZoom = true;
+      return;
+    }
+    imageZoom = false;
+    imageZoomScale = 1;
+    const itemId = event.state?.inventoryItemId;
+    if (typeof itemId === 'string') {
+      selectedItem = [...items, ...adminItems].find((item) => item.id === itemId) ?? null;
+      return;
+    }
+    selectedItem = null;
+  }
+
+  function openImageZoom() {
+    if (!selectedItem || !itemImages(selectedItem).length) return;
+    imageZoomScale = 1;
+    imageZoom = true;
+    window.history.pushState({ imageZoom: true }, '', `${window.location.pathname}${window.location.search}#zoom`);
+  }
+
+  function closeImageZoom() {
+    if (imageZoom) window.history.back();
+  }
+
+  function changeZoom(amount: number) {
+    imageZoomScale = Math.min(4, Math.max(1, imageZoomScale + amount));
   }
 
   function addCustomField() {
@@ -333,27 +380,64 @@
       return;
     }
     busy = true;
+    const previousObjectKeys = [...itemDraft.imageObjectKeys];
+    const uploadedObjectKeys: string[] = [];
+    let itemSaved = false;
     try {
       if (itemDraft.imageUrls.length + chosenImages.length > 6) {
         throw new Error('Cada item pode ter até 6 imagens.');
       }
+      const savedImageUrls = [...itemDraft.imageUrls];
+      const savedObjectKeys = [...itemDraft.imageObjectKeys];
+      for (let index = 0; index < savedImageUrls.length; index++) {
+        if (savedImageUrls[index].startsWith('data:image/')) {
+          const uploaded = await uploadLegacyImage(savedImageUrls[index], itemDraftId);
+          savedImageUrls[index] = uploaded.imageUrl;
+          savedObjectKeys[index] = uploaded.imageObjectKey;
+          uploadedObjectKeys.push(uploaded.imageObjectKey);
+        }
+      }
       const newImages: string[] = [];
-      for (const image of chosenImages) newImages.push(await uploadOptimizedImage(image, itemDraftId));
-      itemDraft.imageUrls = [...itemDraft.imageUrls, ...newImages];
+      const newImageObjectKeys: string[] = [];
+      for (const image of chosenImages) {
+        const uploaded = await uploadOptimizedImage(image, itemDraftId);
+        newImages.push(uploaded.imageUrl);
+        newImageObjectKeys.push(uploaded.imageObjectKey);
+        uploadedObjectKeys.push(uploaded.imageObjectKey);
+      }
+      itemDraft.imageUrls = [...savedImageUrls, ...newImages];
+      itemDraft.imageObjectKeys = [...savedObjectKeys, ...newImageObjectKeys];
       await saveItem({ ...itemDraft, itemId: itemDraftId, isUpdate: itemIsEditing });
+      itemSaved = true;
       itemDialog = false;
-      successMessage = userRole === 'employee' ? 'Peça cadastrada com sucesso.' : 'Cadastro do item salvo.';
+      successMessage = itemIsEditing ? 'Alterações do item salvas.' : 'Peça cadastrada com sucesso.';
       if (userRole === 'admin') await loadAdminData();
       else {
         search = '';
         await refreshItems('');
       }
-    } catch (error) { showError(error); }
+      const removedObjectKeys = previousObjectKeys.filter((key) => key && !itemDraft.imageObjectKeys.includes(key));
+      await deleteStoredImages(removedObjectKeys);
+    } catch (error) {
+      if (!itemSaved && uploadedObjectKeys.length) {
+        try {
+          await deleteStoredImages(uploadedObjectKeys);
+        } catch {
+          showError(new Error('Não foi possível salvar o item nem limpar as imagens temporárias do R2.'));
+          return;
+        }
+      }
+      if (itemSaved) successMessage = '';
+      showError(itemSaved
+        ? new Error(`O item foi salvo, mas não foi possível limpar as imagens removidas do R2: ${error instanceof Error ? error.message : 'erro desconhecido'}`)
+        : error);
+    }
     finally { busy = false; }
   }
 
   function removeItemImage(index: number) {
     itemDraft.imageUrls = itemDraft.imageUrls.filter((_, imageIndex) => imageIndex !== index);
+    itemDraft.imageObjectKeys = itemDraft.imageObjectKeys.filter((_, imageIndex) => imageIndex !== index);
   }
 
   function removeChosenImage(index: number) {
@@ -368,10 +452,12 @@
       await deleteItem(item.id);
       if (selectedItem?.id === item.id) selectedItem = null;
       successMessage = 'Peça excluída.';
+    } catch (error) { showError(error); }
+    finally {
       if (userRole === 'admin') await loadAdminData();
       else await refreshItems('');
-    } catch (error) { showError(error); }
-    finally { busy = false; }
+      busy = false;
+    }
   }
 
   function openNewEmployee() {
@@ -696,9 +782,9 @@
     {#if successMessage}<div class="inline-message success-message" role="status"><Check size={18} />{successMessage}<button aria-label="Fechar aviso" onclick={() => successMessage = ''}><X size={17} /></button></div>{/if}
     {#if selectedItem}
       <section class="detail-page">
-        <button class="back-button" onclick={() => { selectedItem = null; clearMessages(); }}><ArrowLeft size={18} /> VOLTAR À LISTA</button>
+        <button class="back-button" onclick={() => { window.history.back(); clearMessages(); }}><ArrowLeft size={18} /> VOLTAR À LISTA</button>
         <div class="detail-grid">
-          <div><div class="detail-image">{#if itemImages(selectedItem).length}<img src={itemImages(selectedItem)[selectedImageIndex] ?? itemImages(selectedItem)[0]} alt={selectedItem.name} />{:else}<div class="large-placeholder"><Boxes size={44} /></div>{/if}</div>{#if itemImages(selectedItem).length > 1}<div class="image-gallery" aria-label="Imagens do item">{#each itemImages(selectedItem) as image, index}<button type="button" class:active={selectedImageIndex === index} aria-label={`Exibir imagem ${index + 1}`} onclick={() => selectedImageIndex = index}><img src={image} alt="" /></button>{/each}</div>{/if}</div>
+          <div><div class="detail-image">{#if itemImages(selectedItem).length}<button type="button" class="zoom-image-trigger" aria-label="Ampliar imagem do item" title="Ampliar imagem" onclick={openImageZoom}><img src={itemImages(selectedItem)[selectedImageIndex] ?? itemImages(selectedItem)[0]} alt={selectedItem.name} /><span><Search size={16} /> Ampliar</span></button>{:else}<div class="large-placeholder"><Boxes size={44} /></div>{/if}</div>{#if itemImages(selectedItem).length > 1}<div class="image-gallery" aria-label="Imagens do item">{#each itemImages(selectedItem) as image, index}<button type="button" class:active={selectedImageIndex === index} aria-label={`Exibir imagem ${index + 1}`} onclick={() => { selectedImageIndex = index; imageZoomScale = 1; }}><img src={image} alt="" /></button>{/each}</div>{/if}</div>
           <div class="detail-main">
             <div class="detail-title-row"><div><p class="eyebrow">{selectedItem.code} · {selectedItem.category || 'MATERIAL'}</p><h1>{selectedItem.name}</h1></div><div class="detail-actions"><span class="status-pill" class:status-empty={stockStatus(selectedItem) === 'empty'} class:status-low={stockStatus(selectedItem) === 'low'}>{stockStatus(selectedItem) === 'empty' ? 'SEM ESTOQUE' : stockStatus(selectedItem) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL'}</span><button class="icon-action" aria-label="Editar item" title="Editar item" onclick={() => openEditItem(selectedItem!)}><Settings2 size={18} /></button><button class="icon-action" aria-label="Excluir item" title="Excluir item" onclick={() => removeItem(selectedItem!)} disabled={busy}><Trash2 size={17} /></button></div></div>
             <div class="detail-facts"><div class="quantity-fact"><span>DISPONÍVEL</span><strong>{selectedItem.quantity}<small> {selectedItem.unit}</small></strong></div><div><span>ESTANTE</span><strong>{selectedItem.rackNumber || 'Não cadastrada'}</strong></div><div><span>PRATELEIRA</span><strong>{selectedItem.shelfNumber || 'Não cadastrada'}</strong></div><div><span>TIPO</span><strong>{itemTypeLabel(selectedItem.itemType)}</strong></div>
@@ -728,13 +814,13 @@
         {#if items.length}
           <div class="inventory-grid">{#each items.filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
             <div class="inventory-card-row" class:has-item-actions={userRole === 'employee'}>
-              <button type="button" class="inventory-card" onclick={() => { selectedItem = item; selectedImageIndex = 0; clearMessages(); }}>
+              <button type="button" class="inventory-card" onclick={() => openItemDetails(item)}>
                 <div class="card-image">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
                 <div class="card-body"><div class="card-heading"><span class="eyebrow">{item.code}</span><span class="status-mark" class:mark-empty={stockStatus(item) === 'empty'} class:mark-low={stockStatus(item) === 'low'}></span></div><h2>{item.name}</h2><p class="card-location">{locationLabel(item)}</p><div class="card-footer"><strong class:danger-text={item.quantity === 0}>{#if item.quantity === 0}SEM ESTOQUE{:else}{item.quantity} <span>{item.unit}</span>{/if}</strong></div></div>
               </button>
               {#if userRole === 'employee'}
                 <div class="inventory-card-actions">
-                  {#if employee?.canAdd}<button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { selectedItem = item; selectedImageIndex = 0; movementType = 'entry'; clearMessages(); }}><PackagePlus size={19} /></button>{/if}
+                  {#if employee?.canAdd}                  <button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { openItemDetails(item); movementType = 'entry'; }}><PackagePlus size={19} /></button>{/if}
                   <button type="button" class="icon-action inventory-card-text-action" aria-label={`Editar ${item.name}`} title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={16} /><span>Editar</span></button>
                   <button type="button" class="icon-action inventory-card-text-action inventory-delete-action" aria-label={`Excluir ${item.name}`} title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={16} /><span>Excluir</span></button>
                 </div>
@@ -763,18 +849,30 @@
   </main>
 {/if}
 
+{#if imageZoom && selectedItem}
+  <div class="image-zoom-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeImageZoom(); }}>
+    <dialog open class="image-zoom-dialog" aria-modal="true" aria-label="Visualizar imagem do item">
+      <header class="image-zoom-toolbar">
+        <strong>{selectedItem.name} · Imagem {selectedImageIndex + 1} de {itemImages(selectedItem).length}</strong>
+        <div><button type="button" aria-label="Diminuir zoom" onclick={() => changeZoom(-0.5)} disabled={imageZoomScale <= 1}>−</button><span>{Math.round(imageZoomScale * 100)}%</span><button type="button" aria-label="Aumentar zoom" onclick={() => changeZoom(0.5)} disabled={imageZoomScale >= 4}>+</button><button type="button" aria-label="Fechar imagem ampliada" onclick={closeImageZoom}><X size={20} /></button></div>
+      </header>
+      <div class="image-zoom-viewport"><img src={itemImages(selectedItem)[selectedImageIndex] ?? itemImages(selectedItem)[0]} alt={selectedItem.name} style:transform={`scale(${imageZoomScale})`} /></div>
+    </dialog>
+  </div>
+{/if}
+
 {#if itemDialog}
   <div class="dialog-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) itemDialog = false; }}>
     <dialog open class="edit-dialog" aria-labelledby="item-dialog-title">
       <header class="dialog-header"><div><p class="eyebrow">CATÁLOGO DE ESTOQUE</p><h2 id="item-dialog-title">{itemIsEditing ? 'Editar item' : userRole === 'employee' ? 'Cadastrar peça' : 'Novo item'}</h2></div><button class="icon-action" aria-label="Fechar" onclick={() => itemDialog = false}><X size={20} /></button></header>
       <form class="dialog-form" onsubmit={submitItem}>
-        <div class="form-grid"><label>Nome do item<input bind:value={itemDraft.name} maxlength="120" required /></label><label>Código único<input bind:value={itemDraft.code} maxlength="64" required /></label><label>Categoria<input bind:value={itemDraft.category} maxlength="80" /></label><label>Tipo<select bind:value={itemDraft.itemType}><option value="piece">Peça</option><option value="component">Componente</option><option value="tool">Ferramenta</option><option value="machine">Máquina</option></select></label><label>Unidade<input bind:value={itemDraft.unit} maxlength="20" required /></label><label>{itemIsEditing ? 'Quantidade atual (movimentações)' : 'Quantidade inicial'}<input type="number" min="0" step="0.001" bind:value={itemDraft.quantity} required disabled={itemIsEditing} /></label><label>Estante<input bind:value={itemDraft.rackNumber} maxlength="20" /></label><label>Prateleira<input bind:value={itemDraft.shelfNumber} maxlength="20" /></label><label>Localização complementar<input bind:value={itemDraft.locationNote} maxlength="100" /></label><label class="wide-field">Descrição<textarea bind:value={itemDraft.description} maxlength="2000" rows="3"></textarea></label><label class="wide-field upload-control"><span>Imagens do item ({itemDraft.imageUrls.length + chosenImages.length}/6)</span><span class="upload-box"><Upload size={19} />{chosenImages.length ? `${chosenImages.length} imagem(ns) selecionada(s)` : 'Adicionar imagens'}<input type="file" accept="image/*" multiple disabled={itemDraft.imageUrls.length + chosenImages.length >= 6} onchange={(event) => { const files = Array.from(event.currentTarget.files ?? []); chosenImages = [...chosenImages, ...files].slice(0, 6 - itemDraft.imageUrls.length); event.currentTarget.value = ''; }} /></span>{#if itemDraft.imageUrls.length || chosenImages.length}<div class="image-actions">{#each itemDraft.imageUrls as image, index}<div class="image-preview-card"><img class="upload-preview" src={image} alt={`Imagem ${index + 1} do item`} /><button type="button" class="remove-image" onclick={() => removeItemImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}{#each chosenImages as image, index}<div class="image-preview-card"><span class="selected-image-name">{image.name}</span><button type="button" class="remove-image" onclick={() => removeChosenImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}</div>{/if}</label>{#if userRole === 'admin' || itemIsEditing}<label class="check-label"><input type="checkbox" bind:checked={itemDraft.active} /> Item ativo</label>{/if}</div>
+        <div class="form-grid"><label>Nome do item<input bind:value={itemDraft.name} maxlength="120" required /></label><label>Código único<input bind:value={itemDraft.code} maxlength="64" required /></label><label>Categoria<input bind:value={itemDraft.category} maxlength="80" /></label><label>Tipo<select bind:value={itemDraft.itemType}><option value="piece">Peça</option><option value="component">Componente</option><option value="tool">Ferramenta</option><option value="machine">Máquina</option></select></label><label>Unidade<select bind:value={itemDraft.unit} required><option value="UN">Unidade</option><option value="M">Metros</option>{#if itemDraft.unit !== 'UN' && itemDraft.unit !== 'M'}<option value={itemDraft.unit}>{itemDraft.unit}</option>{/if}</select></label><label>{itemIsEditing ? 'Quantidade atual (movimentações)' : 'Quantidade inicial'}<input type="number" min="0" step="0.001" bind:value={itemDraft.quantity} required disabled={itemIsEditing} /></label><label>Estante<input bind:value={itemDraft.rackNumber} maxlength="20" /></label><label>Prateleira<input bind:value={itemDraft.shelfNumber} maxlength="20" /></label><label>Localização complementar<input bind:value={itemDraft.locationNote} maxlength="100" /></label><label class="wide-field">Descrição<textarea bind:value={itemDraft.description} maxlength="2000" rows="3"></textarea></label><label class="wide-field upload-control"><span>Imagens do item ({itemDraft.imageUrls.length + chosenImages.length}/6)</span><span class="upload-box"><Upload size={19} />{chosenImages.length ? `${chosenImages.length} imagem(ns) selecionada(s)` : 'Adicionar imagens'}<input type="file" accept="image/*" multiple disabled={itemDraft.imageUrls.length + chosenImages.length >= 6} onchange={(event) => { const files = Array.from(event.currentTarget.files ?? []); chosenImages = [...chosenImages, ...files].slice(0, 6 - itemDraft.imageUrls.length); event.currentTarget.value = ''; }} /></span>{#if itemDraft.imageUrls.length || chosenImages.length}<div class="image-actions">{#each itemDraft.imageUrls as image, index}<div class="image-preview-card"><img class="upload-preview" src={image} alt={`Imagem ${index + 1} do item`} /><button type="button" class="remove-image" onclick={() => removeItemImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}{#each chosenImages as image, index}<div class="image-preview-card"><span class="selected-image-name">{image.name}</span><button type="button" class="remove-image" onclick={() => removeChosenImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}</div>{/if}</label>{#if userRole === 'admin' || itemIsEditing}<label class="check-label"><input type="checkbox" bind:checked={itemDraft.active} /> Item ativo</label>{/if}</div>
         <section class="custom-editor"><div class="section-heading"><div><p class="eyebrow">FLEXÍVEL POR ITEM</p><h3>Informações adicionais</h3></div><button type="button" class="add-field-button" onclick={addCustomField}><Plus size={16} /> Adicionar campo</button></div>
           {#each itemDraft.customFields as field, index (field.id)}<div class="custom-row"><label>Nome do campo<input bind:value={field.label} maxlength="60" placeholder="Ex.: Fabricante" /></label><label>Informação<input bind:value={field.value} maxlength="250" placeholder="Valor" /></label><button type="button" class="remove-field" aria-label="Remover campo" title="Remover campo" onclick={() => itemDraft.customFields = itemDraft.customFields.filter((_, position) => position !== index)}><Trash2 size={17} /></button></div>{/each}
           {#if !itemDraft.customFields.length}<p class="form-hint">Nenhuma informação adicional.</p>{/if}
         </section>
         {#if errorMessage}<p class="form-message error-message" role="alert">{errorMessage}</p>{@render ErrorActions()}{/if}
-        <div class="dialog-actions"><button class="quiet-button" type="button" onclick={() => itemDialog = false}>Cancelar</button><button class="primary-action" type="submit" disabled={busy}>{busy ? 'SALVANDO...' : userRole === 'employee' ? 'CADASTRAR PEÇA' : 'SALVAR ITEM'} <Check size={17} /></button></div>
+        <div class="dialog-actions"><button class="quiet-button" type="button" onclick={() => itemDialog = false}>Cancelar</button><button class="primary-action" type="submit" disabled={busy}>{busy ? 'SALVANDO...' : itemIsEditing ? 'SALVAR ALTERAÇÕES' : userRole === 'employee' ? 'CADASTRAR PEÇA' : 'SALVAR ITEM'} <Check size={17} /></button></div>
       </form>
     </dialog>
   </div>

@@ -16,6 +16,7 @@ export type InventoryItem = {
   locationNote: string;
   imageUrl: string;
   imageUrls?: string[];
+  imageObjectKeys?: string[];
   imageObjectKey: string;
   customFields: CustomField[];
   searchTokens: string[];

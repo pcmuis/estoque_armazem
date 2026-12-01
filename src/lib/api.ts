@@ -258,7 +258,8 @@ export async function saveItem(input: Record<string, unknown>) {
   }
   const imageUrls = Array.isArray(input.imageUrls)
     ? input.imageUrls.map((image) => {
-      if (typeof image !== 'string' || !image.startsWith('data:image/')) {
+      if (typeof image !== 'string' ||
+          (!image.startsWith('data:image/') && (!image.startsWith('https://') || image.length > 4096))) {
         throw new Error('Uma das imagens do item está em formato inválido.');
       }
       return image;
@@ -266,7 +267,16 @@ export async function saveItem(input: Record<string, unknown>) {
     : typeof input.imageUrl === 'string' && input.imageUrl.startsWith('data:image/')
       ? [input.imageUrl]
       : [];
-  if (imageUrls.length > 6 || imageUrls.reduce((total, image) => total + image.length, 0) > 800 * 1024) {
+  const imageObjectKeys = Array.isArray(input.imageObjectKeys)
+    ? input.imageObjectKeys.map((key) => {
+      if (typeof key !== 'string' || (key !== '' && !/^items\/[A-Za-z0-9_-]{1,128}\/[0-9a-f-]{36}\.webp$/i.test(key))) {
+        throw new Error('A referência de armazenamento de uma imagem está inválida.');
+      }
+      return key;
+    })
+    : imageUrls.map(() => '');
+  if (imageObjectKeys.length !== imageUrls.length || imageUrls.length > 6 ||
+      imageUrls.reduce((total, image) => total + (image.startsWith('data:image/') ? image.length : 0), 0) > 450 * 1024) {
     throw new Error('Cada item pode ter até 6 imagens, respeitando o limite total de armazenamento.');
   }
   const itemId = typeof input.itemId === 'string' && input.itemId ? input.itemId : crypto.randomUUID();
@@ -286,7 +296,7 @@ export async function saveItem(input: Record<string, unknown>) {
     quantity, minimumStock, stockStatus: quantity <= 0 ? 'empty' : quantity <= minimumStock ? 'low' : 'normal',
     rackNumber: String(input.rackNumber ?? '').slice(0, 20), shelfNumber: String(input.shelfNumber ?? '').slice(0, 20),
     locationNote: String(input.locationNote ?? '').slice(0, 100), imageUrl: '',
-    imageUrls, imageObjectKey: '', customFields: customFields.map((field: { id?: string; label: string; value: string }) => ({
+    imageUrls, imageObjectKeys, imageObjectKey: '', customFields: customFields.map((field: { id?: string; label: string; value: string }) => ({
       id: typeof field.id === 'string' ? field.id : crypto.randomUUID(), label: field.label.trim(), value: field.value.trim()
     })),
     active: input.active !== false,
@@ -425,7 +435,7 @@ export async function saveEmployee(input: Record<string, unknown>) {
   return { data: { employeeId } };
 }
 
-export async function uploadOptimizedImage(file: File, _itemId: string) {
+export async function uploadOptimizedImage(file: Blob, _itemId: string) {
   const bitmap = await createImageBitmap(file);
   try {
     let scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
@@ -440,21 +450,59 @@ export async function uploadOptimizedImage(file: File, _itemId: string) {
       const quality = attempt < 4 ? 0.72 - attempt * 0.1 : 0.4;
       optimized = await new Promise<Blob>((resolve, reject) =>
         canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Falha ao comprimir a imagem.')), 'image/webp', quality));
-      if (optimized.size <= 80 * 1024) break;
+      if (optimized.size <= 55 * 1024) break;
       if (attempt >= 3) scale *= 0.8;
     }
-    if (!optimized || optimized.size > 80 * 1024) {
+    if (!optimized || optimized.size > 55 * 1024) {
       throw new Error('Não foi possível reduzir a imagem para o tamanho permitido.');
     }
-    return await new Promise<string>((resolve, reject) => {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Falha ao ler a imagem.'));
       reader.onerror = () => reject(new Error('Falha ao ler a imagem.'));
       reader.readAsDataURL(optimized);
     });
+    const { auth } = getFirebaseServices();
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('Entre no sistema novamente para enviar imagens.');
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch('/api/images/upload', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId: _itemId, image: dataUrl })
+    });
+    const result = await response.json() as { imageUrl?: unknown; imageObjectKey?: unknown; error?: string };
+    if (!response.ok) throw new Error(result.error ?? 'Não foi possível enviar a imagem para o R2.');
+    if (typeof result.imageUrl !== 'string' || typeof result.imageObjectKey !== 'string') {
+      throw new Error('O servidor não retornou uma referência válida para a imagem.');
+    }
+    return { imageUrl: result.imageUrl, imageObjectKey: result.imageObjectKey };
   } finally {
     bitmap.close();
   }
+}
+
+export async function uploadLegacyImage(dataUrl: string, itemId: string) {
+  const response = await fetch(dataUrl);
+  if (!response.ok) throw new Error('Não foi possível ler uma imagem antiga do item.');
+  const image = await response.blob();
+  if (!image.type.startsWith('image/')) throw new Error('Uma imagem antiga está em formato inválido.');
+  return uploadOptimizedImage(image, itemId);
+}
+
+export async function deleteStoredImages(objectKeys: string[]) {
+  if (!objectKeys.length) return;
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para remover imagens.');
+  const idToken = await currentUser.getIdToken();
+  const response = await fetch('/api/images/delete', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ objectKeys })
+  });
+  const result = await response.json() as { error?: string };
+  if (!response.ok) throw new Error(result.error ?? 'Não foi possível remover imagens do R2.');
 }
 
 export async function deleteItem(itemId: string) {
@@ -470,12 +518,17 @@ export async function deleteItem(itemId: string) {
   }
   const employeeId = employeeEmail ? String(employeeAccess?.get('employeeId') ?? '') : '';
   const employeeRef = employeeEmail ? doc(db, 'employees', employeeId) : undefined;
+  let objectKeysToDelete: string[] = [];
   await runTransaction(db, async (transaction) => {
     const [currentItem, employeeSnapshot] = await Promise.all([
       transaction.get(itemRef),
       employeeRef ? transaction.get(employeeRef) : Promise.resolve(undefined)
     ]);
     if (!currentItem.exists()) throw new Error('Item não encontrado.');
+    const storedKeys = currentItem.get('imageObjectKeys');
+    objectKeysToDelete = Array.isArray(storedKeys)
+      ? storedKeys.filter((key): key is string => typeof key === 'string' && key.length > 0)
+      : [];
     const employee = employeeSnapshot?.data();
     if (employeeEmail && (!employee || employee.authUid !== user.uid || employee.active !== true)) {
       throw new Error('Funcionário inativo.');
@@ -501,6 +554,11 @@ export async function deleteItem(itemId: string) {
     if (codeSnapshot.exists() && codeSnapshot.get('itemId') === itemId) transaction.delete(codeRef);
     transaction.delete(itemRef);
   });
+  try {
+    await deleteStoredImages(objectKeysToDelete);
+  } catch (error) {
+    throw new Error(`A peça foi excluída, mas não foi possível remover todas as imagens do R2: ${error instanceof Error ? error.message : 'erro desconhecido'}`);
+  }
 }
 
 export async function passwordReset(email: string) {
