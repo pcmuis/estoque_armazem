@@ -51,6 +51,14 @@ function validQuantity(value: number) {
     Math.abs(value * 1000 - Math.round(value * 1000)) < 0.000001;
 }
 
+function generatedItemCode(sequence: number) {
+  return `ITEM-${String(sequence).padStart(6, '0')}`;
+}
+
+function isGeneratedItemCode(code: string) {
+  return /^ITEM-\d{6,}$/.test(code);
+}
+
 export async function signInEmployee(matricula: string, password: string) {
   const { auth } = getFirebaseServices();
   const loginEmail = employeeLoginEmail(matricula);
@@ -236,11 +244,13 @@ export async function saveItem(input: Record<string, unknown>) {
   if (!user) throw new Error('Entre com uma conta autorizada para cadastrar itens.');
   const employeeEmail = isEmployeeEmail(user.email);
   const name = typeof input.name === 'string' ? input.name.trim() : '';
-  const code = typeof input.code === 'string' ? input.code.trim() : '';
+  const requestedCode = typeof input.code === 'string' ? input.code.trim() : '';
+  const isUpdate = input.isUpdate === true;
   const quantity = Number(input.quantity);
   const minimumStock = Number(input.minimumStock ?? 0);
-  if (!name || name.length > 120 || !code || code.length > 64 || !validQuantity(quantity) || !validQuantity(minimumStock)) {
-    throw new Error('Confira nome, código e quantidades do item.');
+  if (!name || name.length > 120 || (isUpdate && (!requestedCode || requestedCode.length > 64)) ||
+      !validQuantity(quantity) || !validQuantity(minimumStock)) {
+    throw new Error('Confira nome e quantidades do item.');
   }
   const employeeAccessSnapshot = employeeEmail
     ? await getDoc(doc(db, 'employeeAuth', user.uid))
@@ -282,48 +292,74 @@ export async function saveItem(input: Record<string, unknown>) {
   const itemId = typeof input.itemId === 'string' && input.itemId ? input.itemId : crypto.randomUUID();
   const itemRef = doc(db, 'items', itemId);
   const creationEventRef = doc(db, 'stockMovements', `item_created_${itemId}`);
-  const normalizedCode = normalize(code);
-  const codeRef = doc(db, 'itemCodes', await hashId(normalizedCode));
+  const sequenceRef = doc(db, 'itemSequences', 'itemCode');
   const initialMovementId = `initial_${itemId}`;
   const initialMovementRef = doc(db, 'stockMovements', initialMovementId);
   const prior = await getDoc(itemRef);
   const oldCodeRef = prior.exists() ? doc(db, 'itemCodes', await hashId(normalize(String(prior.get('code'))))) : undefined;
-  const oldCode = prior.exists() ? normalize(String(prior.get('code'))) : '';
-  const payload = {
-    name, code, description: String(input.description ?? '').slice(0, 2000), category: String(input.category ?? '').slice(0, 80),
-    itemType: ['piece', 'component', 'tool', 'machine'].includes(String(input.itemType)) ? input.itemType : 'piece',
-    trackingMode: input.trackingMode === 'asset' ? 'asset' : 'quantity', unit: String(input.unit ?? 'UN').slice(0, 20),
-    quantity, minimumStock, stockStatus: quantity <= 0 ? 'empty' : quantity <= minimumStock ? 'low' : 'normal',
-    rackNumber: String(input.rackNumber ?? '').slice(0, 20), shelfNumber: String(input.shelfNumber ?? '').slice(0, 20),
-    locationNote: String(input.locationNote ?? '').slice(0, 100), imageUrl: '',
-    imageUrls, imageObjectKeys, imageObjectKey: '', customFields: customFields.map((field: { id?: string; label: string; value: string }) => ({
-      id: typeof field.id === 'string' ? field.id : crypto.randomUUID(), label: field.label.trim(), value: field.value.trim()
-    })),
-    active: input.active !== false,
-    searchTokens: makeSearchTokens([name, code, String(input.description ?? ''), String(input.category ?? ''), String(input.rackNumber ?? ''), String(input.shelfNumber ?? ''), String(input.locationNote ?? ''), ...customFields.flatMap((field: { label: string; value: string }) => [field.label, field.value])]),
-    codeKey: codeRef.id,
-    updatedAt: serverTimestamp()
-  };
-
+  if (!isUpdate) {
+    await runTransaction(db, async (transaction) => {
+      const sequenceSnapshot = await transaction.get(sequenceRef);
+      if (!sequenceSnapshot.exists()) transaction.set(sequenceRef, { lastNumber: 0 });
+    });
+  }
   await runTransaction(db, async (transaction) => {
-    const [itemSnapshot, codeSnapshot, employeeSnapshot] = await Promise.all([
+    const [itemSnapshot, employeeSnapshot, sequenceSnapshot] = await Promise.all([
       transaction.get(itemRef),
-      transaction.get(codeRef),
-      employeeRef ? transaction.get(employeeRef) : Promise.resolve(undefined)
+      employeeRef ? transaction.get(employeeRef) : Promise.resolve(undefined),
+      isUpdate ? Promise.resolve(undefined) : transaction.get(sequenceRef)
     ]);
-    const oldCodeSnapshot = oldCodeRef && oldCodeRef.path !== codeRef.path
-      ? await transaction.get(oldCodeRef)
-      : undefined;
     const employee = employeeSnapshot?.data();
     if (employeeEmail && (!employee || employee.authUid !== user.uid || employee.active !== true)) {
       throw new Error('Funcionário inativo.');
     }
-    if (codeSnapshot.exists() && codeSnapshot.get('itemId') !== itemId) throw new Error('Já existe um item com esse código.');
-    if (input.isUpdate === true && !itemSnapshot.exists()) throw new Error('Item não encontrado.');
-    if (input.isUpdate !== true && itemSnapshot.exists()) throw new Error('Já existe um item com esse identificador.');
+    if (isUpdate && !itemSnapshot.exists()) throw new Error('Item não encontrado.');
+    if (!isUpdate && itemSnapshot.exists()) throw new Error('Já existe um item com esse identificador.');
     if (itemSnapshot.exists() && Number(itemSnapshot.get('quantity')) !== quantity) {
       throw new Error('Altere o saldo por uma movimentação de estoque.');
     }
+    let code = requestedCode;
+    let codeRef = doc(db, 'itemCodes', await hashId(normalize(code)));
+    let allocatedNumber: number | undefined;
+    if (isUpdate) {
+      const codeSnapshot = await transaction.get(codeRef);
+      if (codeSnapshot.exists() && codeSnapshot.get('itemId') !== itemId) {
+        throw new Error('Já existe um item com esse código.');
+      }
+    } else {
+      if (!sequenceSnapshot?.exists()) throw new Error('Não foi possível reservar o próximo código do item.');
+      let nextNumber = Number(sequenceSnapshot.get('lastNumber')) + 1;
+      let attempts = 0;
+      while (attempts < 450) {
+        code = generatedItemCode(nextNumber);
+        codeRef = doc(db, 'itemCodes', await hashId(normalize(code)));
+        const codeSnapshot = await transaction.get(codeRef);
+        if (!codeSnapshot.exists()) break;
+        nextNumber++;
+        attempts++;
+      }
+      if (attempts === 450) throw new Error('Não foi possível encontrar um código sequencial disponível.');
+      allocatedNumber = nextNumber;
+    }
+    const oldCodeSnapshot = oldCodeRef && oldCodeRef.path !== codeRef.path
+      ? await transaction.get(oldCodeRef)
+      : undefined;
+    if (allocatedNumber !== undefined) transaction.update(sequenceRef, { lastNumber: allocatedNumber });
+    const payload = {
+      name, code, description: String(input.description ?? '').slice(0, 2000), category: String(input.category ?? '').slice(0, 80),
+      itemType: ['piece', 'component', 'tool', 'machine'].includes(String(input.itemType)) ? input.itemType : 'piece',
+      trackingMode: input.trackingMode === 'asset' ? 'asset' : 'quantity', unit: String(input.unit ?? 'UN').slice(0, 20),
+      quantity, minimumStock, stockStatus: quantity <= 0 ? 'empty' : quantity <= minimumStock ? 'low' : 'normal',
+      rackNumber: String(input.rackNumber ?? '').slice(0, 20), shelfNumber: String(input.shelfNumber ?? '').slice(0, 20),
+      locationNote: String(input.locationNote ?? '').slice(0, 100), imageUrl: '',
+      imageUrls, imageObjectKeys, imageObjectKey: '', customFields: customFields.map((field: { id?: string; label: string; value: string }) => ({
+        id: typeof field.id === 'string' ? field.id : crypto.randomUUID(), label: field.label.trim(), value: field.value.trim()
+      })),
+      active: input.active !== false,
+      searchTokens: makeSearchTokens([name, code, String(input.description ?? ''), String(input.category ?? ''), String(input.rackNumber ?? ''), String(input.shelfNumber ?? ''), String(input.locationNote ?? ''), ...customFields.flatMap((field: { label: string; value: string }) => [field.label, field.value])]),
+      codeKey: codeRef.id,
+      updatedAt: serverTimestamp()
+    };
     const hasInitialStock = employeeEmail && !itemSnapshot.exists() && quantity > 0;
     if (!itemSnapshot.exists()) {
       transaction.set(creationEventRef, {
@@ -349,7 +385,7 @@ export async function saveItem(input: Record<string, unknown>) {
       ...(employeeEmail && !itemSnapshot.exists() ? { createdByUid: user.uid } : {}),
       ...(hasInitialStock ? { lastMovementId: initialMovementId } : {})
     }, { merge: true });
-    transaction.set(codeRef, { itemId });
+    transaction.set(codeRef, { itemId, ...(isGeneratedItemCode(code) ? { generated: true } : {}) });
     if (!itemSnapshot.exists() && quantity > 0) {
       transaction.set(initialMovementRef, {
         itemId, itemNameSnapshot: name, itemCode: code,
@@ -360,7 +396,8 @@ export async function saveItem(input: Record<string, unknown>) {
         reason: 'Saldo inicial do cadastro', createdAt: serverTimestamp(), idempotencyKey: initialMovementId
       });
     }
-    if (oldCodeSnapshot?.exists() && oldCodeRef && oldCodeSnapshot.get('itemId') === itemId) transaction.delete(oldCodeRef);
+    if (oldCodeSnapshot?.exists() && oldCodeRef && oldCodeSnapshot.get('itemId') === itemId &&
+        !isGeneratedItemCode(String(itemSnapshot.get('code')))) transaction.delete(oldCodeRef);
   });
   return { data: { itemId } };
 }
@@ -435,8 +472,37 @@ export async function saveEmployee(input: Record<string, unknown>) {
   return { data: { employeeId } };
 }
 
-export async function uploadOptimizedImage(file: Blob, _itemId: string) {
-  const bitmap = await createImageBitmap(file);
+async function decodeImage(file: Blob) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    return {
+      source: bitmap as CanvasImageSource,
+      width: bitmap.width,
+      height: bitmap.height,
+      close: () => bitmap.close()
+    };
+  } catch {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.decoding = 'async';
+    image.src = objectUrl;
+    try {
+      await image.decode();
+      return {
+        source: image as CanvasImageSource,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+        close: () => URL.revokeObjectURL(objectUrl)
+      };
+    } catch {
+      URL.revokeObjectURL(objectUrl);
+      throw new Error('Este navegador não conseguiu abrir a imagem. Tente selecionar uma foto JPG ou PNG.');
+    }
+  }
+}
+
+export async function uploadOptimizedImage(file: Blob, itemId: string) {
+  const bitmap = await decodeImage(file);
   try {
     let scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
     let optimized: Blob | null = null;
@@ -446,15 +512,18 @@ export async function uploadOptimizedImage(file: Blob, _itemId: string) {
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
       const context = canvas.getContext('2d');
       if (!context) throw new Error('Não foi possível preparar a imagem.');
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap.source, 0, 0, canvas.width, canvas.height);
       const quality = attempt < 4 ? 0.72 - attempt * 0.1 : 0.4;
       optimized = await new Promise<Blob>((resolve, reject) =>
         canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Falha ao comprimir a imagem.')), 'image/webp', quality));
-      if (optimized.size <= 55 * 1024) break;
+      if (optimized.size <= 250 * 1024) break;
       if (attempt >= 3) scale *= 0.8;
     }
-    if (!optimized || optimized.size > 55 * 1024) {
+    if (!optimized || optimized.size > 250 * 1024) {
       throw new Error('Não foi possível reduzir a imagem para o tamanho permitido.');
+    }
+    if (optimized.type !== 'image/webp') {
+      throw new Error('Este navegador não oferece suporte à compressão WebP. Atualize o navegador e tente novamente.');
     }
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -465,18 +534,48 @@ export async function uploadOptimizedImage(file: Blob, _itemId: string) {
     const { auth } = getFirebaseServices();
     const currentUser = auth.currentUser;
     if (!currentUser) throw new Error('Entre no sistema novamente para enviar imagens.');
-    const idToken = await currentUser.getIdToken();
-    const response = await fetch('/api/images/upload', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ itemId: _itemId, image: dataUrl })
-    });
-    const result = await response.json() as { imageUrl?: unknown; imageObjectKey?: unknown; error?: string };
-    if (!response.ok) throw new Error(result.error ?? 'Não foi possível enviar a imagem para o R2.');
-    if (typeof result.imageUrl !== 'string' || typeof result.imageObjectKey !== 'string') {
-      throw new Error('O servidor não retornou uma referência válida para a imagem.');
+    let idToken = await currentUser.getIdToken();
+    const uploadId = crypto.randomUUID();
+    let refreshedToken = false;
+    let attempt = 0;
+    while (attempt < 3) {
+      let response: Response;
+      try {
+        response = await fetch('/api/images/upload', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ itemId, uploadId, image: dataUrl })
+        });
+      } catch {
+        if (attempt === 2) throw new Error('Falha de conexão ao enviar a imagem. Verifique a internet e tente novamente.');
+        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+        attempt++;
+        continue;
+      }
+
+      if (response.status === 401 && !refreshedToken) {
+        idToken = await currentUser.getIdToken(true);
+        refreshedToken = true;
+        continue;
+      }
+      const result = await response.json().catch(() => ({})) as {
+        imageUrl?: unknown;
+        imageObjectKey?: unknown;
+        error?: string;
+      };
+      if (response.ok) {
+        if (typeof result.imageUrl !== 'string' || typeof result.imageObjectKey !== 'string') {
+          throw new Error('O servidor não retornou uma referência válida para a imagem.');
+        }
+        return { imageUrl: result.imageUrl, imageObjectKey: result.imageObjectKey };
+      }
+      if (response.status < 500 || attempt === 2) {
+        throw new Error(result.error ?? `Falha ao enviar imagem (HTTP ${response.status}).`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+      attempt++;
     }
-    return { imageUrl: result.imageUrl, imageObjectKey: result.imageObjectKey };
+    throw new Error('Não foi possível enviar a imagem após novas tentativas.');
   } finally {
     bitmap.close();
   }
@@ -551,7 +650,8 @@ export async function deleteItem(itemId: string) {
       createdAt: serverTimestamp(),
       idempotencyKey: deletionEventRef.id
     });
-    if (codeSnapshot.exists() && codeSnapshot.get('itemId') === itemId) transaction.delete(codeRef);
+    if (codeSnapshot.exists() && codeSnapshot.get('itemId') === itemId &&
+        !isGeneratedItemCode(String(currentItem.get('code')))) transaction.delete(codeRef);
     transaction.delete(itemRef);
   });
   try {

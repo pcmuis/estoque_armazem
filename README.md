@@ -52,11 +52,11 @@ O administrador cadastra cada mantenedor no painel e define uma senha inicial de
 
 Uma matrícula sozinha não autentica uma pessoa: ela é um identificador público e qualquer pessoa poderia informar a matrícula de outra, registrar movimentações e falsificar o histórico. Por isso, a matrícula é vinculada a uma conta do Firebase Authentication e exige senha. Não há fluxo de acesso por matrícula sem senha.
 
-Mantenedores podem consultar itens ativos, cadastrar materiais, editar os dados dos itens e excluir peças. Administradores também podem editar e excluir itens. A quantidade do estoque continua sendo alterada somente por movimentações, para preservar o histórico; entradas e retiradas de mantenedores respeitam as permissões configuradas pelo administrador. O histórico registra entradas, retiradas, cadastros e exclusões de itens. Excluir um item não apaga seu histórico de movimentações.
+Mantenedores podem consultar itens ativos, cadastrar materiais, editar os dados dos itens e excluir peças. Administradores também podem editar e excluir itens. O código de cada novo item é gerado automaticamente em sequência (`ITEM-000001`, `ITEM-000002`...) usando um contador transacional do Firestore; códigos gerados continuam reservados mesmo após excluir o item. A quantidade do estoque continua sendo alterada somente por movimentações, para preservar o histórico; entradas e retiradas de mantenedores respeitam as permissões configuradas pelo administrador. O histórico registra entradas, retiradas, cadastros e exclusões de itens. Excluir um item não apaga seu histórico de movimentações.
 
 ## Imagens
 
-Cada item aceita até seis imagens, comprimidas no navegador (até 55 KiB por imagem) e enviadas ao R2 pelas funções de servidor do Vercel. O Firestore guarda apenas a URL pública e a chave do objeto para possibilitar a remoção. Imagens antigas em formato base64 são migradas automaticamente para o R2 quando o item é salvo novamente.
+Cada item aceita até seis imagens, comprimidas no navegador (até 250 KiB por imagem) e enviadas ao R2 pelas funções de servidor do Vercel. Envios com falha temporária são repetidos com a mesma chave para não criar arquivos duplicados. O Firestore guarda apenas a URL pública e a chave do objeto para possibilitar a remoção. Imagens antigas em formato base64 são migradas automaticamente para o R2 quando o item é salvo novamente.
 
 ## Executar
 

@@ -181,8 +181,10 @@ service cloud.firestore {
       let itemPath = /databases/$(database)/documents/items/$(mapping.itemId);
       let item = getAfter(itemPath).data;
       return isEmployee()
-        && mapping.keys().hasOnly(['itemId'])
+        && mapping.keys().hasOnly(['itemId', 'generated'])
         && mapping.itemId is string
+        && ((item.code.matches('^ITEM-[0-9]{6,}$') && mapping.generated == true)
+          || (!item.code.matches('^ITEM-[0-9]{6,}$') && !('generated' in mapping)))
         && (item.createdAt == request.time || item.updatedAt == request.time)
         && item.codeKey == code
         && item.active is bool;
@@ -230,6 +232,7 @@ service cloud.firestore {
       return isEmployee()
         && resource.data.itemId is string
         && exists(itemPath)
+        && !get(itemPath).data.code.matches('^ITEM-[0-9]{6,}$')
         && (!existsAfter(itemPath) || getAfter(itemPath).data.codeKey != code);
     }
 
@@ -323,7 +326,24 @@ service cloud.firestore {
       allow read: if isAdmin() || isEmployee();
       allow create: if isAdmin() || validEmployeeItemCode(code);
       allow update: if isAdmin() || (resource.data.itemId == request.resource.data.itemId && validEmployeeItemCode(code));
-      allow delete: if isAdmin() || employeeCanDeleteItemCode(code);
+      allow delete: if isAdmin() || (resource.data.generated != true && employeeCanDeleteItemCode(code));
+    }
+
+    match /itemSequences/{sequenceId} {
+      allow read: if isAdmin() || (isEmployee() && sequenceId == 'itemCode');
+      allow create: if isAdmin() || (isEmployee()
+        && sequenceId == 'itemCode'
+        && request.resource.data.keys().hasOnly(['lastNumber'])
+        && request.resource.data.lastNumber is int
+        && request.resource.data.lastNumber == 0);
+      allow update: if isAdmin() || (isEmployee()
+        && sequenceId == 'itemCode'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastNumber'])
+        && resource.data.lastNumber is int
+        && request.resource.data.lastNumber is int
+        && request.resource.data.lastNumber > resource.data.lastNumber
+        && request.resource.data.lastNumber <= resource.data.lastNumber + 500);
+      allow delete: if false;
     }
 
     match /stockMovements/{movementId} {
