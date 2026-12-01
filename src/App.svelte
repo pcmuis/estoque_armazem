@@ -9,18 +9,18 @@
   import type { QueryDocumentSnapshot } from 'firebase/firestore';
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
-    getDashboardSummary, listItems, listMovements, loadAccessProfile, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
+    deleteItem, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
     saveEmployee, saveItem, signInAdmin, signInEmployee, signOutUser, uploadOptimizedImage
   } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
 
   type UserRole = 'admin' | 'employee' | null;
   type Page = 'overview' | 'items' | 'employees' | 'movements';
-  type ItemDraft = Omit<InventoryItem, 'id' | 'searchTokens' | 'createdAt' | 'updatedAt'>;
+  type ItemDraft = Omit<InventoryItem, 'id' | 'searchTokens' | 'createdAt' | 'updatedAt' | 'imageUrls'> & { imageUrls: string[] };
   const emptyItem = () => ({
     name: '', code: '', description: '', category: '', itemType: 'piece' as const,
     trackingMode: 'quantity' as const, unit: 'UN', quantity: 0, minimumStock: 0,
-    rackNumber: '', shelfNumber: '', locationNote: '', imageUrl: '', imageObjectKey: '',
+    rackNumber: '', shelfNumber: '', locationNote: '', imageUrl: '', imageUrls: [] as string[], imageObjectKey: '',
     customFields: [] as CustomField[], active: true
   });
 
@@ -69,11 +69,12 @@
   let adminMovementReason = $state('');
   let itemDraft = $state<ItemDraft>(emptyItem());
   let itemDraftId = $state('');
-  let itemIsEditing = $derived(adminItems.some((item) => item.id === itemDraftId));
+  let itemIsEditing = $state(false);
   let employeeDraft = $state({ name: '', matricula: '', password: '', active: true, canAdd: true, canWithdraw: true });
   let employeeDraftId = $state('');
   let employeeNeedsAccount = $state(true);
-  let chosenImage = $state<File | null>(null);
+  let chosenImages = $state<File[]>([]);
+  let selectedImageIndex = $state(0);
   let historySearch = $state('');
   let movementTypeFilter = $state<'all' | 'entry' | 'withdrawal'>('all');
   let historyFromDate = $state('');
@@ -296,7 +297,8 @@
   function openNewItem() {
     itemDraft = emptyItem();
     itemDraftId = crypto.randomUUID();
-    chosenImage = null;
+    itemIsEditing = false;
+    chosenImages = [];
     itemDialog = true;
   }
 
@@ -305,11 +307,15 @@
       name: item.name, code: item.code, description: item.description, category: item.category,
       itemType: item.itemType, trackingMode: item.trackingMode, unit: item.unit, quantity: item.quantity,
       minimumStock: item.minimumStock, rackNumber: item.rackNumber, shelfNumber: item.shelfNumber,
-      locationNote: item.locationNote, imageUrl: item.imageUrl, imageObjectKey: item.imageObjectKey,
+      locationNote: item.locationNote, imageUrl: item.imageUrl,
+      imageUrls: item.imageUrls?.length ? [...item.imageUrls] : item.imageUrl ? [item.imageUrl] : [],
+      imageObjectKey: item.imageObjectKey,
       customFields: item.customFields.map((field) => ({ ...field })), active: item.active
     };
     itemDraftId = item.id;
-    chosenImage = null;
+    itemIsEditing = true;
+    chosenImages = [];
+    selectedImageIndex = 0;
     selectedItem = null;
     itemDialog = true;
   }
@@ -328,11 +334,12 @@
     }
     busy = true;
     try {
-      if (chosenImage) {
-        const image = await uploadOptimizedImage(chosenImage, itemDraftId);
-        itemDraft.imageUrl = image.imageUrl;
-        itemDraft.imageObjectKey = image.imageObjectKey;
+      if (itemDraft.imageUrls.length + chosenImages.length > 6) {
+        throw new Error('Cada item pode ter até 6 imagens.');
       }
+      const newImages: string[] = [];
+      for (const image of chosenImages) newImages.push(await uploadOptimizedImage(image, itemDraftId));
+      itemDraft.imageUrls = [...itemDraft.imageUrls, ...newImages];
       await saveItem({ ...itemDraft, itemId: itemDraftId, isUpdate: itemIsEditing });
       itemDialog = false;
       successMessage = userRole === 'employee' ? 'Peça cadastrada com sucesso.' : 'Cadastro do item salvo.';
@@ -345,10 +352,26 @@
     finally { busy = false; }
   }
 
-  async function removeItemImage() {
-    itemDraft.imageUrl = '';
-    itemDraft.imageObjectKey = '';
-    chosenImage = null;
+  function removeItemImage(index: number) {
+    itemDraft.imageUrls = itemDraft.imageUrls.filter((_, imageIndex) => imageIndex !== index);
+  }
+
+  function removeChosenImage(index: number) {
+    chosenImages = chosenImages.filter((_, imageIndex) => imageIndex !== index);
+  }
+
+  async function removeItem(item: InventoryItem) {
+    if (!window.confirm(`Excluir "${item.name}"? O histórico de movimentações será mantido.`)) return;
+    busy = true;
+    clearMessages();
+    try {
+      await deleteItem(item.id);
+      if (selectedItem?.id === item.id) selectedItem = null;
+      successMessage = 'Peça excluída.';
+      if (userRole === 'admin') await loadAdminData();
+      else await refreshItems('');
+    } catch (error) { showError(error); }
+    finally { busy = false; }
   }
 
   function openNewEmployee() {
@@ -483,6 +506,12 @@
   function locationLabel(item: InventoryItem) {
     return item.rackNumber && item.shelfNumber ? `E-${item.rackNumber.padStart(2, '0')} / P-${item.shelfNumber.padStart(2, '0')}` : 'LOCALIZAÇÃO NÃO CADASTRADA';
   }
+  function itemImages(item: InventoryItem) {
+    return item.imageUrls?.length ? item.imageUrls : item.imageUrl ? [item.imageUrl] : [];
+  }
+  function itemTypeLabel(type: InventoryItem['itemType']) {
+    return ({ piece: 'Peça', component: 'Componente', tool: 'Ferramenta', machine: 'Máquina' })[type];
+  }
   function stockStatus(item: InventoryItem) {
     if (item.quantity <= 0) return 'empty';
     if (item.quantity <= item.minimumStock) return 'low';
@@ -606,9 +635,9 @@
           <section class="content-section restock-section">
             <div class="section-heading"><div><p class="eyebrow">ATENÇÃO</p><h2>Reposição necessária</h2></div><button class="quiet-button" onclick={() => page = 'items'}>Ver todos <ArrowRight size={16} /></button></div>
             {#if adminItems.filter((item) => item.active && item.quantity <= item.minimumStock).length}
-              <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>DISPONÍVEL</th><th>MÍNIMO</th></tr></thead><tbody>
+              <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>DISPONÍVEL</th></tr></thead><tbody>
                 {#each adminItems.filter((item) => item.active && item.quantity <= item.minimumStock).slice(0, 10) as item (item.id)}
-                  <tr><td><button class="table-link" onclick={() => openEditItem(item)}>{item.name}</button></td><td>{item.code}</td><td>{locationLabel(item)}</td><td><span class:danger-text={item.quantity === 0}>{item.quantity} {item.unit}</span></td><td>{item.minimumStock} {item.unit}</td></tr>
+                  <tr><td><button class="table-link" onclick={() => openEditItem(item)}>{item.name}</button></td><td>{item.code}</td><td>{locationLabel(item)}</td><td><span class:danger-text={item.quantity === 0}>{item.quantity} {item.unit}</span></td></tr>
                 {/each}
               </tbody></table></div>
             {:else}<p class="empty-state">Nenhum item precisa de reposição.</p>{/if}
@@ -623,7 +652,7 @@
           <div class="toolbar"><div class="search-box"><Search size={19} /><input bind:value={search} placeholder="Buscar por nome, código ou informação" /></div><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Estante ou prateleira" /></label></div>
           <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>QUANTIDADE</th><th>SITUAÇÃO</th><th></th></tr></thead><tbody>
             {#each adminItems.filter((item) => (!search.trim() || filterItems([item], search).length) && (!locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase()))) as item (item.id)}
-              <tr><td><div class="item-cell">{#if item.imageUrl}<img src={item.imageUrl} alt="" loading="lazy" />{:else}<span class="mini-placeholder"><Boxes size={18} /></span>{/if}<div><strong>{item.name}</strong><small>{item.category || 'Sem categoria'}</small></div></div></td><td>{item.code}</td><td>{locationLabel(item)}</td><td>{item.quantity} {item.unit}</td><td><span class="status-pill" class:status-empty={stockStatus(item) === 'empty'} class:status-low={stockStatus(item) === 'low'}>{item.active ? (stockStatus(item) === 'empty' ? 'SEM ESTOQUE' : stockStatus(item) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL') : 'INATIVO'}</span></td><td><div class="row-actions"><button class="icon-action" aria-label="Adicionar ao estoque" title="Adicionar ao estoque" onclick={() => openAdminMovement(item, 'entry')}><PackagePlus size={17} /></button><button class="icon-action" aria-label="Retirar do estoque" title="Retirar do estoque" onclick={() => openAdminMovement(item, 'withdrawal')}><ArrowDownLeft size={17} /></button><button class="icon-action" aria-label="Editar item" title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={18} /></button></div></td></tr>
+              <tr><td><div class="item-cell">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<span class="mini-placeholder"><Boxes size={18} /></span>{/if}<div><strong>{item.name}</strong><small>{item.category || 'Sem categoria'}</small></div></div></td><td>{item.code}</td><td>{locationLabel(item)}</td><td>{item.quantity} {item.unit}</td><td><span class="status-pill" class:status-empty={stockStatus(item) === 'empty'} class:status-low={stockStatus(item) === 'low'}>{item.active ? (stockStatus(item) === 'empty' ? 'SEM ESTOQUE' : stockStatus(item) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL') : 'INATIVO'}</span></td><td><div class="row-actions"><button class="icon-action" aria-label="Adicionar ao estoque" title="Adicionar ao estoque" onclick={() => openAdminMovement(item, 'entry')}><PackagePlus size={17} /></button><button class="icon-action" aria-label="Retirar do estoque" title="Retirar do estoque" onclick={() => openAdminMovement(item, 'withdrawal')}><ArrowDownLeft size={17} /></button><button class="icon-action" aria-label="Editar item" title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={18} /></button><button class="icon-action" aria-label="Excluir item" title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={17} /></button></div></td></tr>
             {:else}<tr><td colspan="6"><p class="empty-state">Nenhum item encontrado.</p></td></tr>{/each}
           </tbody></table></div>
         </section>
@@ -661,12 +690,13 @@
       <section class="detail-page">
         <button class="back-button" onclick={() => { selectedItem = null; clearMessages(); }}><ArrowLeft size={18} /> VOLTAR À LISTA</button>
         <div class="detail-grid">
-          <div class="detail-image">{#if selectedItem.imageUrl}<img src={selectedItem.imageUrl} alt={selectedItem.name} />{:else}<div class="large-placeholder"><Boxes size={44} /></div>{/if}</div>
+          <div><div class="detail-image">{#if itemImages(selectedItem).length}<img src={itemImages(selectedItem)[selectedImageIndex] ?? itemImages(selectedItem)[0]} alt={selectedItem.name} />{:else}<div class="large-placeholder"><Boxes size={44} /></div>{/if}</div>{#if itemImages(selectedItem).length > 1}<div class="image-gallery" aria-label="Imagens do item">{#each itemImages(selectedItem) as image, index}<button type="button" class:active={selectedImageIndex === index} aria-label={`Exibir imagem ${index + 1}`} onclick={() => selectedImageIndex = index}><img src={image} alt="" /></button>{/each}</div>{/if}</div>
           <div class="detail-main">
-            <div class="detail-title-row"><div><p class="eyebrow">{selectedItem.code} · {selectedItem.category || 'MATERIAL'}</p><h1>{selectedItem.name}</h1></div><span class="status-pill" class:status-empty={stockStatus(selectedItem) === 'empty'} class:status-low={stockStatus(selectedItem) === 'low'}>{stockStatus(selectedItem) === 'empty' ? 'SEM ESTOQUE' : stockStatus(selectedItem) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL'}</span></div>
-            {#if selectedItem.description}<p class="detail-description">{selectedItem.description}</p>{/if}
-            <div class="detail-facts"><div class="quantity-fact"><span>DISPONÍVEL</span><strong>{selectedItem.quantity}<small> {selectedItem.unit}</small></strong></div><div><span>LOCALIZAÇÃO</span><strong class="location-emphasis">{locationLabel(selectedItem)}</strong></div><div><span>ESTOQUE MÍNIMO</span><strong>{selectedItem.minimumStock} {selectedItem.unit}</strong></div><div><span>TIPO</span><strong>{selectedItem.itemType}</strong></div></div>
-            {#if selectedItem.locationNote}<p class="location-note">{selectedItem.locationNote}</p>{/if}
+            <div class="detail-title-row"><div><p class="eyebrow">{selectedItem.code} · {selectedItem.category || 'MATERIAL'}</p><h1>{selectedItem.name}</h1></div><div class="detail-actions"><span class="status-pill" class:status-empty={stockStatus(selectedItem) === 'empty'} class:status-low={stockStatus(selectedItem) === 'low'}>{stockStatus(selectedItem) === 'empty' ? 'SEM ESTOQUE' : stockStatus(selectedItem) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL'}</span><button class="icon-action" aria-label="Editar item" title="Editar item" onclick={() => openEditItem(selectedItem!)}><Settings2 size={18} /></button><button class="icon-action" aria-label="Excluir item" title="Excluir item" onclick={() => removeItem(selectedItem!)} disabled={busy}><Trash2 size={17} /></button></div></div>
+            <div class="detail-facts"><div class="quantity-fact"><span>DISPONÍVEL</span><strong>{selectedItem.quantity}<small> {selectedItem.unit}</small></strong></div><div><span>ESTANTE</span><strong>{selectedItem.rackNumber || 'Não cadastrada'}</strong></div><div><span>PRATELEIRA</span><strong>{selectedItem.shelfNumber || 'Não cadastrada'}</strong></div><div><span>TIPO</span><strong>{itemTypeLabel(selectedItem.itemType)}</strong></div>
+              {#if selectedItem.description}<div class="fact-wide"><span>DESCRIÇÃO</span><strong>{selectedItem.description}</strong></div>{/if}
+              {#if selectedItem.locationNote}<div class="fact-wide"><span>LOCALIZAÇÃO COMPLEMENTAR</span><strong>{selectedItem.locationNote}</strong></div>{/if}
+            </div>
             {#if selectedItem.customFields.length}<section class="custom-fields"><p class="eyebrow">INFORMAÇÕES ADICIONAIS</p><dl>{#each selectedItem.customFields as field (field.id)}<div><dt>{field.label}</dt><dd>{field.value}</dd></div>{/each}</dl></section>{/if}
             <form class="movement-panel" onsubmit={submitMovement}>
               <div class="section-heading"><div><p class="eyebrow">MOVIMENTAÇÃO</p><h2>Registrar operação</h2></div></div>
@@ -690,12 +720,12 @@
         {#if items.length}
           <div class="inventory-grid">{#each items.filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
             <div class="inventory-card-row" class:has-add-action={employee?.canAdd}>
-              <button type="button" class="inventory-card" onclick={() => { selectedItem = item; clearMessages(); }}>
-                <div class="card-image">{#if item.imageUrl}<img src={item.imageUrl} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
-                <div class="card-body"><div class="card-heading"><span class="eyebrow">{item.code}</span><span class="status-mark" class:mark-empty={stockStatus(item) === 'empty'} class:mark-low={stockStatus(item) === 'low'}></span></div><h2>{item.name}</h2><p class="card-location">{locationLabel(item)}</p><div class="card-footer"><strong class:danger-text={item.quantity === 0}>{#if item.quantity === 0}SEM ESTOQUE{:else}{item.quantity} <span>{item.unit}</span>{/if}</strong><span>mín. {item.minimumStock}</span></div></div>
+              <button type="button" class="inventory-card" onclick={() => { selectedItem = item; selectedImageIndex = 0; clearMessages(); }}>
+                <div class="card-image">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
+                <div class="card-body"><div class="card-heading"><span class="eyebrow">{item.code}</span><span class="status-mark" class:mark-empty={stockStatus(item) === 'empty'} class:mark-low={stockStatus(item) === 'low'}></span></div><h2>{item.name}</h2><p class="card-location">{locationLabel(item)}</p><div class="card-footer"><strong class:danger-text={item.quantity === 0}>{#if item.quantity === 0}SEM ESTOQUE{:else}{item.quantity} <span>{item.unit}</span>{/if}</strong></div></div>
               </button>
               {#if employee?.canAdd}
-                <button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { selectedItem = item; movementType = 'entry'; clearMessages(); }}>
+                <button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { selectedItem = item; selectedImageIndex = 0; movementType = 'entry'; clearMessages(); }}>
                   <PackagePlus size={19} />
                 </button>
               {/if}
@@ -728,7 +758,7 @@
     <dialog open class="edit-dialog" aria-labelledby="item-dialog-title">
       <header class="dialog-header"><div><p class="eyebrow">CATÁLOGO DE ESTOQUE</p><h2 id="item-dialog-title">{itemIsEditing ? 'Editar item' : userRole === 'employee' ? 'Cadastrar peça' : 'Novo item'}</h2></div><button class="icon-action" aria-label="Fechar" onclick={() => itemDialog = false}><X size={20} /></button></header>
       <form class="dialog-form" onsubmit={submitItem}>
-        <div class="form-grid"><label>Nome do item<input bind:value={itemDraft.name} maxlength="120" required /></label><label>Código único<input bind:value={itemDraft.code} maxlength="64" required /></label><label>Tipo<select bind:value={itemDraft.itemType}><option value="piece">Peça</option><option value="component">Componente</option><option value="tool">Ferramenta</option><option value="machine">Máquina</option></select></label><label>Unidade<input bind:value={itemDraft.unit} maxlength="20" required /></label><label>Quantidade inicial<input type="number" min="0" step="0.001" bind:value={itemDraft.quantity} required disabled={!!adminItems.find((item) => item.id === itemDraftId)} /></label><label>Estante<input bind:value={itemDraft.rackNumber} maxlength="20" /></label><label>Prateleira<input bind:value={itemDraft.shelfNumber} maxlength="20" /></label><label>Localização complementar<input bind:value={itemDraft.locationNote} maxlength="100" /></label><label class="wide-field">Descrição<textarea bind:value={itemDraft.description} maxlength="2000" rows="3"></textarea></label><label class="wide-field upload-control"><span>Fotografia do item</span><span class="upload-box"><Upload size={19} />{chosenImage?.name ?? (itemDraft.imageUrl ? 'Substituir fotografia' : 'Selecionar imagem')}<input type="file" accept="image/*" onchange={(event) => chosenImage = event.currentTarget.files?.[0] ?? null} /></span>{#if itemDraft.imageUrl}<div class="image-actions"><img class="upload-preview" src={itemDraft.imageUrl} alt="Prévia do item" /><button type="button" class="remove-image" onclick={removeItemImage} disabled={busy}><Trash2 size={16} /> Excluir fotografia</button></div>{/if}</label>{#if userRole === 'admin'}<label class="check-label"><input type="checkbox" bind:checked={itemDraft.active} /> Item ativo</label>{/if}</div>
+        <div class="form-grid"><label>Nome do item<input bind:value={itemDraft.name} maxlength="120" required /></label><label>Código único<input bind:value={itemDraft.code} maxlength="64" required /></label><label>Categoria<input bind:value={itemDraft.category} maxlength="80" /></label><label>Tipo<select bind:value={itemDraft.itemType}><option value="piece">Peça</option><option value="component">Componente</option><option value="tool">Ferramenta</option><option value="machine">Máquina</option></select></label><label>Unidade<input bind:value={itemDraft.unit} maxlength="20" required /></label><label>{itemIsEditing ? 'Quantidade atual (movimentações)' : 'Quantidade inicial'}<input type="number" min="0" step="0.001" bind:value={itemDraft.quantity} required disabled={itemIsEditing} /></label><label>Estante<input bind:value={itemDraft.rackNumber} maxlength="20" /></label><label>Prateleira<input bind:value={itemDraft.shelfNumber} maxlength="20" /></label><label>Localização complementar<input bind:value={itemDraft.locationNote} maxlength="100" /></label><label class="wide-field">Descrição<textarea bind:value={itemDraft.description} maxlength="2000" rows="3"></textarea></label><label class="wide-field upload-control"><span>Imagens do item ({itemDraft.imageUrls.length + chosenImages.length}/6)</span><span class="upload-box"><Upload size={19} />{chosenImages.length ? `${chosenImages.length} imagem(ns) selecionada(s)` : 'Adicionar imagens'}<input type="file" accept="image/*" multiple disabled={itemDraft.imageUrls.length + chosenImages.length >= 6} onchange={(event) => { const files = Array.from(event.currentTarget.files ?? []); chosenImages = [...chosenImages, ...files].slice(0, 6 - itemDraft.imageUrls.length); event.currentTarget.value = ''; }} /></span>{#if itemDraft.imageUrls.length || chosenImages.length}<div class="image-actions">{#each itemDraft.imageUrls as image, index}<div class="image-preview-card"><img class="upload-preview" src={image} alt={`Imagem ${index + 1} do item`} /><button type="button" class="remove-image" onclick={() => removeItemImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}{#each chosenImages as image, index}<div class="image-preview-card"><span class="selected-image-name">{image.name}</span><button type="button" class="remove-image" onclick={() => removeChosenImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}</div>{/if}</label>{#if userRole === 'admin' || itemIsEditing}<label class="check-label"><input type="checkbox" bind:checked={itemDraft.active} /> Item ativo</label>{/if}</div>
         <section class="custom-editor"><div class="section-heading"><div><p class="eyebrow">FLEXÍVEL POR ITEM</p><h3>Informações adicionais</h3></div><button type="button" class="add-field-button" onclick={addCustomField}><Plus size={16} /> Adicionar campo</button></div>
           {#each itemDraft.customFields as field, index (field.id)}<div class="custom-row"><label>Nome do campo<input bind:value={field.label} maxlength="60" placeholder="Ex.: Fabricante" /></label><label>Informação<input bind:value={field.value} maxlength="250" placeholder="Valor" /></label><button type="button" class="remove-field" aria-label="Remover campo" title="Remover campo" onclick={() => itemDraft.customFields = itemDraft.customFields.filter((_, position) => position !== index)}><Trash2 size={17} /></button></div>{/each}
           {#if !itemDraft.customFields.length}<p class="form-hint">Nenhuma informação adicional.</p>{/if}

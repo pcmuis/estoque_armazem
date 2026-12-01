@@ -235,11 +235,10 @@ export async function saveItem(input: Record<string, unknown>) {
   const user = auth.currentUser;
   if (!user) throw new Error('Entre com uma conta autorizada para cadastrar itens.');
   const employeeEmail = isEmployeeEmail(user.email);
-  if (employeeEmail && input.isUpdate === true) throw new Error('Funcionários não podem editar itens cadastrados.');
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   const code = typeof input.code === 'string' ? input.code.trim() : '';
   const quantity = Number(input.quantity);
-  const minimumStock = employeeEmail ? 0 : Number(input.minimumStock);
+  const minimumStock = Number(input.minimumStock ?? 0);
   if (!name || name.length > 120 || !code || code.length > 64 || !validQuantity(quantity) || !validQuantity(minimumStock)) {
     throw new Error('Confira nome, código e quantidades do item.');
   }
@@ -257,6 +256,19 @@ export async function saveItem(input: Record<string, unknown>) {
     typeof (field as { value?: unknown }).value !== 'string' || !(field as { value: string }).value.trim())) {
     throw new Error('Cada informação adicional precisa de nome e valor (limite de 30 campos).');
   }
+  const imageUrls = Array.isArray(input.imageUrls)
+    ? input.imageUrls.map((image) => {
+      if (typeof image !== 'string' || !image.startsWith('data:image/')) {
+        throw new Error('Uma das imagens do item está em formato inválido.');
+      }
+      return image;
+    })
+    : typeof input.imageUrl === 'string' && input.imageUrl.startsWith('data:image/')
+      ? [input.imageUrl]
+      : [];
+  if (imageUrls.length > 6 || imageUrls.reduce((total, image) => total + image.length, 0) > 800 * 1024) {
+    throw new Error('Cada item pode ter até 6 imagens, respeitando o limite total de armazenamento.');
+  }
   const itemId = typeof input.itemId === 'string' && input.itemId ? input.itemId : crypto.randomUUID();
   const itemRef = doc(db, 'items', itemId);
   const normalizedCode = normalize(code);
@@ -272,14 +284,14 @@ export async function saveItem(input: Record<string, unknown>) {
     trackingMode: input.trackingMode === 'asset' ? 'asset' : 'quantity', unit: String(input.unit ?? 'UN').slice(0, 20),
     quantity, minimumStock, stockStatus: quantity <= 0 ? 'empty' : quantity <= minimumStock ? 'low' : 'normal',
     rackNumber: String(input.rackNumber ?? '').slice(0, 20), shelfNumber: String(input.shelfNumber ?? '').slice(0, 20),
-    locationNote: String(input.locationNote ?? '').slice(0, 100), imageUrl: String(input.imageUrl ?? ''),
-    imageObjectKey: '', customFields: customFields.map((field: { id?: string; label: string; value: string }) => ({
+    locationNote: String(input.locationNote ?? '').slice(0, 100), imageUrl: '',
+    imageUrls, imageObjectKey: '', customFields: customFields.map((field: { id?: string; label: string; value: string }) => ({
       id: typeof field.id === 'string' ? field.id : crypto.randomUUID(), label: field.label.trim(), value: field.value.trim()
     })),
     active: input.active !== false,
-    searchTokens: makeSearchTokens([name, code, String(input.description ?? ''), ...customFields.flatMap((field: { label: string; value: string }) => [field.label, field.value])]),
-    updatedAt: serverTimestamp(),
-    ...(employeeEmail ? { createdByUid: user.uid, codeKey: codeRef.id } : {})
+    searchTokens: makeSearchTokens([name, code, String(input.description ?? ''), String(input.category ?? ''), String(input.rackNumber ?? ''), String(input.shelfNumber ?? ''), String(input.locationNote ?? ''), ...customFields.flatMap((field: { label: string; value: string }) => [field.label, field.value])]),
+    codeKey: codeRef.id,
+    updatedAt: serverTimestamp()
   };
 
   await runTransaction(db, async (transaction) => {
@@ -305,6 +317,7 @@ export async function saveItem(input: Record<string, unknown>) {
     transaction.set(itemRef, {
       ...payload,
       ...(itemSnapshot.exists() ? {} : { createdAt: serverTimestamp() }),
+      ...(employeeEmail && !itemSnapshot.exists() ? { createdByUid: user.uid } : {}),
       ...(hasInitialStock ? { lastMovementId: initialMovementId } : {})
     }, { merge: true });
     transaction.set(codeRef, { itemId });
@@ -319,7 +332,6 @@ export async function saveItem(input: Record<string, unknown>) {
       });
     }
     if (oldCodeSnapshot?.exists() && oldCodeRef && oldCodeSnapshot.get('itemId') === itemId) transaction.delete(oldCodeRef);
-    else if (oldCode && oldCode !== normalizedCode && oldCodeRef) transaction.delete(oldCodeRef);
   });
   return { data: { itemId } };
 }
@@ -396,24 +408,49 @@ export async function saveEmployee(input: Record<string, unknown>) {
 
 export async function uploadOptimizedImage(file: File, _itemId: string) {
   const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Não foi possível preparar a imagem.');
-  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  const optimized = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Falha ao comprimir a imagem.')), 'image/webp', 0.72));
-  if (optimized.size > 450 * 1024) throw new Error('A imagem comprimida excede 450 KB para armazenamento no Firestore.');
-  const imageUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Falha ao ler a imagem.'));
-    reader.onerror = () => reject(new Error('Falha ao ler a imagem.'));
-    reader.readAsDataURL(optimized);
+  try {
+    let scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+    let optimized: Blob | null = null;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Não foi possível preparar a imagem.');
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const quality = attempt < 4 ? 0.72 - attempt * 0.1 : 0.4;
+      optimized = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Falha ao comprimir a imagem.')), 'image/webp', quality));
+      if (optimized.size <= 80 * 1024) break;
+      if (attempt >= 3) scale *= 0.8;
+    }
+    if (!optimized || optimized.size > 80 * 1024) {
+      throw new Error('Não foi possível reduzir a imagem para o tamanho permitido.');
+    }
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Falha ao ler a imagem.'));
+      reader.onerror = () => reject(new Error('Falha ao ler a imagem.'));
+      reader.readAsDataURL(optimized);
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
+export async function deleteItem(itemId: string) {
+  const { auth, db } = getFirebaseServices();
+  const user = auth.currentUser;
+  if (!user) throw new Error('Entre no sistema para excluir itens.');
+  const itemRef = doc(db, 'items', itemId);
+  await runTransaction(db, async (transaction) => {
+    const currentItem = await transaction.get(itemRef);
+    if (!currentItem.exists()) throw new Error('Item não encontrado.');
+    const codeRef = doc(db, 'itemCodes', await hashId(normalize(String(currentItem.get('code')))));
+    const codeSnapshot = await transaction.get(codeRef);
+    if (codeSnapshot.exists() && codeSnapshot.get('itemId') === itemId) transaction.delete(codeRef);
+    transaction.delete(itemRef);
   });
-  return { imageUrl, imageObjectKey: '' };
 }
 
 export async function passwordReset(email: string) {

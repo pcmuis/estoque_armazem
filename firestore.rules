@@ -136,13 +136,13 @@ service cloud.firestore {
         && item.keys().hasOnly([
           'name', 'code', 'description', 'category', 'itemType', 'trackingMode', 'unit',
           'quantity', 'minimumStock', 'stockStatus', 'rackNumber', 'shelfNumber',
-          'locationNote', 'imageUrl', 'imageObjectKey', 'customFields', 'active',
+          'locationNote', 'imageUrl', 'imageUrls', 'imageObjectKey', 'customFields', 'active',
           'searchTokens', 'updatedAt', 'createdAt', 'createdByUid', 'codeKey', 'lastMovementId'
         ])
         && item.keys().hasAll([
           'name', 'code', 'description', 'category', 'itemType', 'trackingMode', 'unit',
           'quantity', 'minimumStock', 'stockStatus', 'rackNumber', 'shelfNumber',
-          'locationNote', 'imageUrl', 'imageObjectKey', 'customFields', 'active',
+          'locationNote', 'imageUrl', 'imageUrls', 'imageObjectKey', 'customFields', 'active',
           'searchTokens', 'updatedAt', 'createdAt', 'createdByUid', 'codeKey'
         ])
         && item.createdByUid == request.auth.uid
@@ -160,6 +160,7 @@ service cloud.firestore {
         && item.shelfNumber is string && item.shelfNumber.size() <= 20
         && item.locationNote is string && item.locationNote.size() <= 100
         && item.imageUrl is string
+        && item.imageUrls is list && item.imageUrls.size() <= 6
         && item.imageObjectKey == ''
         && item.customFields is list && item.customFields.size() <= 30
         && item.searchTokens is list && item.searchTokens.size() <= 300
@@ -181,10 +182,53 @@ service cloud.firestore {
       return isEmployee()
         && mapping.keys().hasOnly(['itemId'])
         && mapping.itemId is string
-        && item.createdByUid == request.auth.uid
-        && item.createdAt == request.time
+        && (item.createdAt == request.time || item.updatedAt == request.time)
         && item.codeKey == code
-        && item.active == true;
+        && item.active is bool;
+    }
+
+    function validEmployeeItemUpdate(itemId) {
+      let item = request.resource.data;
+      let codePath = /databases/$(database)/documents/itemCodes/$(item.codeKey);
+      return isEmployee()
+        && item.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'code', 'description', 'category', 'itemType', 'trackingMode', 'unit',
+          'minimumStock', 'stockStatus', 'rackNumber', 'shelfNumber', 'locationNote',
+          'imageUrl', 'imageUrls', 'imageObjectKey', 'customFields', 'active',
+          'searchTokens', 'updatedAt', 'codeKey'
+        ])
+        && item.name is string && item.name.size() > 0 && item.name.size() <= 120
+        && item.code is string && item.code.size() > 0 && item.code.size() <= 64
+        && item.description is string && item.description.size() <= 2000
+        && item.category is string && item.category.size() <= 80
+        && item.itemType in ['piece', 'component', 'tool', 'machine']
+        && item.trackingMode in ['quantity', 'asset']
+        && item.unit is string && item.unit.size() > 0 && item.unit.size() <= 20
+        && item.quantity == resource.data.quantity
+        && item.minimumStock == resource.data.minimumStock
+        && item.stockStatus == (item.quantity <= 0 ? 'empty' : item.quantity <= item.minimumStock ? 'low' : 'normal')
+        && item.rackNumber is string && item.rackNumber.size() <= 20
+        && item.shelfNumber is string && item.shelfNumber.size() <= 20
+        && item.locationNote is string && item.locationNote.size() <= 100
+        && item.imageUrl is string
+        && item.imageUrls is list && item.imageUrls.size() <= 6
+        && item.imageObjectKey == ''
+        && item.customFields is list && item.customFields.size() <= 30
+        && item.searchTokens is list && item.searchTokens.size() <= 300
+        && item.active is bool
+        && item.createdAt == resource.data.createdAt
+        && item.updatedAt == request.time
+        && item.codeKey is string
+        && existsAfter(codePath)
+        && getAfter(codePath).data.itemId == itemId;
+    }
+
+    function employeeCanDeleteItemCode(code) {
+      let itemPath = /databases/$(database)/documents/items/$(resource.data.itemId);
+      return isEmployee()
+        && resource.data.itemId is string
+        && exists(itemPath)
+        && (!existsAfter(itemPath) || getAfter(itemPath).data.codeKey != code);
     }
 
     match /admins/{uid} {
@@ -197,8 +241,8 @@ service cloud.firestore {
         && (!exists(/databases/$(database)/documents/items/$(itemId)) || resource.data.active == true));
       allow list: if isAdmin() || (isEmployee() && resource.data.active == true);
       allow create: if isAdmin() || validEmployeeItemCreate(itemId);
-      allow delete: if isAdmin();
-      allow update: if isAdmin() || validEmployeeStockUpdate(itemId);
+      allow delete: if isAdmin() || isEmployee();
+      allow update: if isAdmin() || validEmployeeStockUpdate(itemId) || validEmployeeItemUpdate(itemId);
     }
 
     match /employees/{employeeId} {
@@ -219,7 +263,8 @@ service cloud.firestore {
     match /itemCodes/{code} {
       allow read: if isAdmin() || isEmployee();
       allow create: if isAdmin() || validEmployeeItemCode(code);
-      allow update, delete: if isAdmin();
+      allow update: if isAdmin() || (resource.data.itemId == request.resource.data.itemId && validEmployeeItemCode(code));
+      allow delete: if isAdmin() || employeeCanDeleteItemCode(code);
     }
 
     match /stockMovements/{movementId} {

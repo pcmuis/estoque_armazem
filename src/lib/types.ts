@@ -15,6 +15,7 @@ export type InventoryItem = {
   shelfNumber: string;
   locationNote: string;
   imageUrl: string;
+  imageUrls?: string[];
   imageObjectKey: string;
   customFields: CustomField[];
   searchTokens: string[];
