@@ -271,6 +271,7 @@ export async function saveItem(input: Record<string, unknown>) {
   }
   const itemId = typeof input.itemId === 'string' && input.itemId ? input.itemId : crypto.randomUUID();
   const itemRef = doc(db, 'items', itemId);
+  const creationEventRef = doc(db, 'stockMovements', `item_created_${itemId}`);
   const normalizedCode = normalize(code);
   const codeRef = doc(db, 'itemCodes', await hashId(normalizedCode));
   const initialMovementId = `initial_${itemId}`;
@@ -314,6 +315,24 @@ export async function saveItem(input: Record<string, unknown>) {
       throw new Error('Altere o saldo por uma movimentação de estoque.');
     }
     const hasInitialStock = employeeEmail && !itemSnapshot.exists() && quantity > 0;
+    if (!itemSnapshot.exists()) {
+      transaction.set(creationEventRef, {
+        itemId,
+        itemNameSnapshot: name,
+        itemCode: code,
+        employeeId: employeeEmail ? employeeId : user.uid,
+        employeeNameSnapshot: employeeEmail ? String(employee?.name ?? '') : user.displayName ?? user.email ?? 'Administração',
+        matriculaSnapshot: employeeEmail ? String(employee?.matricula ?? '') : 'ADMIN',
+        movementType: 'item_created',
+        quantity,
+        quantityBefore: quantity,
+        quantityAfter: quantity,
+        unitSnapshot: String(input.unit ?? 'UN').slice(0, 20),
+        reason: 'Item cadastrado',
+        createdAt: serverTimestamp(),
+        idempotencyKey: creationEventRef.id
+      });
+    }
     transaction.set(itemRef, {
       ...payload,
       ...(itemSnapshot.exists() ? {} : { createdAt: serverTimestamp() }),
@@ -443,11 +462,42 @@ export async function deleteItem(itemId: string) {
   const user = auth.currentUser;
   if (!user) throw new Error('Entre no sistema para excluir itens.');
   const itemRef = doc(db, 'items', itemId);
+  const deletionEventRef = doc(db, 'stockMovements', `item_deleted_${itemId}`);
+  const employeeEmail = isEmployeeEmail(user.email);
+  const employeeAccess = employeeEmail ? await getDoc(doc(db, 'employeeAuth', user.uid)) : undefined;
+  if (employeeEmail && (!employeeAccess?.exists() || employeeAccess.get('active') !== true)) {
+    throw new Error('Acesso de funcionário inativo ou não cadastrado.');
+  }
+  const employeeId = employeeEmail ? String(employeeAccess?.get('employeeId') ?? '') : '';
+  const employeeRef = employeeEmail ? doc(db, 'employees', employeeId) : undefined;
   await runTransaction(db, async (transaction) => {
-    const currentItem = await transaction.get(itemRef);
+    const [currentItem, employeeSnapshot] = await Promise.all([
+      transaction.get(itemRef),
+      employeeRef ? transaction.get(employeeRef) : Promise.resolve(undefined)
+    ]);
     if (!currentItem.exists()) throw new Error('Item não encontrado.');
+    const employee = employeeSnapshot?.data();
+    if (employeeEmail && (!employee || employee.authUid !== user.uid || employee.active !== true)) {
+      throw new Error('Funcionário inativo.');
+    }
     const codeRef = doc(db, 'itemCodes', await hashId(normalize(String(currentItem.get('code')))));
     const codeSnapshot = await transaction.get(codeRef);
+    transaction.set(deletionEventRef, {
+      itemId,
+      itemNameSnapshot: String(currentItem.get('name')),
+      itemCode: String(currentItem.get('code')),
+      employeeId: employeeEmail ? employeeId : user.uid,
+      employeeNameSnapshot: employeeEmail ? String(employee?.name ?? '') : user.displayName ?? user.email ?? 'Administração',
+      matriculaSnapshot: employeeEmail ? String(employee?.matricula ?? '') : 'ADMIN',
+      movementType: 'item_deleted',
+      quantity: Number(currentItem.get('quantity')),
+      quantityBefore: Number(currentItem.get('quantity')),
+      quantityAfter: Number(currentItem.get('quantity')),
+      unitSnapshot: String(currentItem.get('unit') ?? 'UN'),
+      reason: 'Item excluído',
+      createdAt: serverTimestamp(),
+      idempotencyKey: deletionEventRef.id
+    });
     if (codeSnapshot.exists() && codeSnapshot.get('itemId') === itemId) transaction.delete(codeRef);
     transaction.delete(itemRef);
   });

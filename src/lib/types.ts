@@ -43,10 +43,11 @@ export type StockMovement = {
   employeeId: string;
   employeeNameSnapshot: string;
   matriculaSnapshot: string;
-  movementType: 'entry' | 'withdrawal';
+  movementType: 'entry' | 'withdrawal' | 'item_created' | 'item_deleted';
   quantity: number;
   quantityBefore: number;
   quantityAfter: number;
+  unitSnapshot?: string;
   reason: string;
   createdAt?: { seconds: number };
 };

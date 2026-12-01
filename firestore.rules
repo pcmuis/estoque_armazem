@@ -231,6 +231,63 @@ service cloud.firestore {
         && (!existsAfter(itemPath) || getAfter(itemPath).data.codeKey != code);
     }
 
+    function validEmployeeItemAuditData(movementId, movement) {
+      let itemPath = /databases/$(database)/documents/items/$(movement.itemId);
+      let employee = get(employeePath()).data;
+      return isEmployee()
+        && movement.keys().hasOnly([
+          'itemId', 'itemNameSnapshot', 'itemCode', 'employeeId', 'employeeNameSnapshot',
+          'matriculaSnapshot', 'movementType', 'quantity', 'quantityBefore', 'quantityAfter',
+          'unitSnapshot', 'reason', 'createdAt', 'idempotencyKey'
+        ])
+        && movement.keys().hasAll([
+          'itemId', 'itemNameSnapshot', 'itemCode', 'employeeId', 'employeeNameSnapshot',
+          'matriculaSnapshot', 'movementType', 'quantity', 'quantityBefore', 'quantityAfter',
+          'unitSnapshot', 'reason', 'createdAt', 'idempotencyKey'
+        ])
+        && movement.itemId is string
+        && movement.employeeId == employeeId()
+        && movement.employeeNameSnapshot == employee.name
+        && movement.matriculaSnapshot == employee.matricula
+        && movement.movementType in ['item_created', 'item_deleted']
+        && movement.quantity is number && movement.quantity >= 0
+        && movement.quantityBefore == movement.quantity
+        && movement.quantityAfter == movement.quantity
+        && movement.unitSnapshot is string
+        && movement.reason is string
+        && movement.createdAt == request.time
+        && movement.idempotencyKey == movementId
+        && ((movement.movementType == 'item_created'
+            && movementId == 'item_created_' + movement.itemId
+            && existsAfter(itemPath)
+            && getAfter(itemPath).data.createdAt == request.time
+            && getAfter(itemPath).data.createdByUid == request.auth.uid
+            && getAfter(itemPath).data.name == movement.itemNameSnapshot
+            && getAfter(itemPath).data.code == movement.itemCode
+            && getAfter(itemPath).data.quantity == movement.quantity
+            && getAfter(itemPath).data.unit == movement.unitSnapshot)
+          || (movement.movementType == 'item_deleted'
+            && movementId == 'item_deleted_' + movement.itemId
+            && exists(itemPath)
+            && !existsAfter(itemPath)
+            && get(itemPath).data.name == movement.itemNameSnapshot
+            && get(itemPath).data.code == movement.itemCode
+            && get(itemPath).data.quantity == movement.quantity
+            && get(itemPath).data.unit == movement.unitSnapshot));
+    }
+
+    function validEmployeeItemAudit(movementId) {
+      return validEmployeeItemAuditData(movementId, request.resource.data);
+    }
+
+    function validEmployeeItemDelete(itemId) {
+      let movementId = 'item_deleted_' + itemId;
+      let movementPath = /databases/$(database)/documents/stockMovements/$(movementId);
+      return isEmployee()
+        && existsAfter(movementPath)
+        && validEmployeeItemAuditData(movementId, getAfter(movementPath).data);
+    }
+
     match /admins/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
       allow write: if false;
@@ -241,7 +298,7 @@ service cloud.firestore {
         && (!exists(/databases/$(database)/documents/items/$(itemId)) || resource.data.active == true));
       allow list: if isAdmin() || (isEmployee() && resource.data.active == true);
       allow create: if isAdmin() || validEmployeeItemCreate(itemId);
-      allow delete: if isAdmin() || isEmployee();
+      allow delete: if isAdmin() || validEmployeeItemDelete(itemId);
       allow update: if isAdmin() || validEmployeeStockUpdate(itemId) || validEmployeeItemUpdate(itemId);
     }
 
@@ -273,7 +330,8 @@ service cloud.firestore {
         || resource.data.employeeId == employeeId()
       ));
       allow create: if isAdmin() || validEmployeeMovement(movementId)
-        || validEmployeeInitialMovement(movementId, request.resource.data.itemId, request.resource.data);
+        || validEmployeeInitialMovement(movementId, request.resource.data.itemId, request.resource.data)
+        || validEmployeeItemAudit(movementId);
       allow update, delete: if false;
     }
 

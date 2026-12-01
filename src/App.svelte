@@ -76,7 +76,7 @@
   let chosenImages = $state<File[]>([]);
   let selectedImageIndex = $state(0);
   let historySearch = $state('');
-  let movementTypeFilter = $state<'all' | 'entry' | 'withdrawal'>('all');
+  let movementTypeFilter = $state<'all' | 'entry' | 'withdrawal' | 'item_created' | 'item_deleted'>('all');
   let historyFromDate = $state('');
   let historyToDate = $state('');
 
@@ -512,6 +512,14 @@
   function itemTypeLabel(type: InventoryItem['itemType']) {
     return ({ piece: 'Peça', component: 'Componente', tool: 'Ferramenta', machine: 'Máquina' })[type];
   }
+  function movementLabel(type: StockMovement['movementType']) {
+    return ({
+      entry: 'Entrada',
+      withdrawal: 'Retirada',
+      item_created: 'Item cadastrado',
+      item_deleted: 'Item excluído'
+    })[type];
+  }
   function stockStatus(item: InventoryItem) {
     if (item.quantity <= 0) return 'empty';
     if (item.quantity <= item.minimumStock) return 'low';
@@ -668,7 +676,7 @@
       {:else}
         <section class="content-section records-page">
           <div class="section-heading"><div><p class="eyebrow">AUDITORIA</p><h2>Histórico imutável</h2></div></div>
-          <div class="toolbar movement-filters"><div class="search-box"><Search size={19} /><input bind:value={historySearch} placeholder="Filtrar funcionário, matrícula, item ou código" /></div><select aria-label="Tipo de movimentação" bind:value={movementTypeFilter}><option value="all">Todos os tipos</option><option value="entry">Entradas</option><option value="withdrawal">Retiradas</option></select><label class="date-filter">DE<input type="date" bind:value={historyFromDate} /></label><label class="date-filter">ATÉ<input type="date" bind:value={historyToDate} /></label><button class="quiet-button" onclick={loadMovementPage}>Atualizar <ChevronDown size={16} /></button></div>
+          <div class="toolbar movement-filters"><div class="search-box"><Search size={19} /><input bind:value={historySearch} placeholder="Filtrar funcionário, matrícula, item ou código" /></div><select aria-label="Tipo de movimentação" bind:value={movementTypeFilter}><option value="all">Todos os tipos</option><option value="entry">Entradas</option><option value="withdrawal">Retiradas</option><option value="item_created">Cadastros</option><option value="item_deleted">Exclusões</option></select><label class="date-filter">DE<input type="date" bind:value={historyFromDate} /></label><label class="date-filter">ATÉ<input type="date" bind:value={historyToDate} /></label><button class="quiet-button" onclick={loadMovementPage}>Atualizar <ChevronDown size={16} /></button></div>
           {#if filteredMovements.length}{@render MovementList(filteredMovements)}{:else}<p class="empty-state">Nenhuma movimentação corresponde ao filtro.</p>{/if}
           {#if hasMoreMovements}<button class="load-more" onclick={loadMoreMovements} disabled={loadingMoreMovements}>{loadingMoreMovements ? 'CARREGANDO...' : 'CARREGAR MAIS MOVIMENTAÇÕES'} <ChevronDown size={18} /></button>{/if}
         </section>
@@ -719,15 +727,17 @@
         <div class="quick-filter-row"><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Filtrar por estante ou prateleira" /></label><span><span class="dot normal-dot"></span>Disponível <span class="dot low-dot"></span>Baixo <span class="dot empty-dot"></span>Zerado</span></div>
         {#if items.length}
           <div class="inventory-grid">{#each items.filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
-            <div class="inventory-card-row" class:has-add-action={employee?.canAdd}>
+            <div class="inventory-card-row" class:has-item-actions={userRole === 'employee'}>
               <button type="button" class="inventory-card" onclick={() => { selectedItem = item; selectedImageIndex = 0; clearMessages(); }}>
                 <div class="card-image">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
                 <div class="card-body"><div class="card-heading"><span class="eyebrow">{item.code}</span><span class="status-mark" class:mark-empty={stockStatus(item) === 'empty'} class:mark-low={stockStatus(item) === 'low'}></span></div><h2>{item.name}</h2><p class="card-location">{locationLabel(item)}</p><div class="card-footer"><strong class:danger-text={item.quantity === 0}>{#if item.quantity === 0}SEM ESTOQUE{:else}{item.quantity} <span>{item.unit}</span>{/if}</strong></div></div>
               </button>
-              {#if employee?.canAdd}
-                <button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { selectedItem = item; selectedImageIndex = 0; movementType = 'entry'; clearMessages(); }}>
-                  <PackagePlus size={19} />
-                </button>
+              {#if userRole === 'employee'}
+                <div class="inventory-card-actions">
+                  {#if employee?.canAdd}<button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { selectedItem = item; selectedImageIndex = 0; movementType = 'entry'; clearMessages(); }}><PackagePlus size={19} /></button>{/if}
+                  <button type="button" class="icon-action inventory-card-text-action" aria-label={`Editar ${item.name}`} title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={16} /><span>Editar</span></button>
+                  <button type="button" class="icon-action inventory-card-text-action inventory-delete-action" aria-label={`Excluir ${item.name}`} title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={16} /><span>Excluir</span></button>
+                </div>
               {/if}
             </div>
           {/each}</div>
@@ -801,5 +811,5 @@
 {/if}
 
 {#snippet MovementList(entries: StockMovement[])}
-  <div class="movement-list">{#each entries as movement (movement.id)}<article class="movement-row"><span class="movement-icon" class:movement-in={movement.movementType === 'entry'}>{#if movement.movementType === 'entry'}<PackagePlus size={18} />{:else}<ArrowDownLeft size={18} />{/if}</span><div class="movement-copy"><strong>{movement.itemNameSnapshot}</strong><span>{movement.employeeNameSnapshot} · {movement.matriculaSnapshot} · {movement.itemCode}</span><small>{movement.reason || (movement.movementType === 'entry' ? 'Entrada' : 'Retirada')} · {formatDate(movement.createdAt?.seconds)}</small></div><div class="movement-quantity" class:entry-quantity={movement.movementType === 'entry'}><strong>{movement.movementType === 'entry' ? '+' : '−'}{movement.quantity}</strong><small>{movement.quantityBefore} → {movement.quantityAfter}</small></div></article>{/each}</div>
+  <div class="movement-list">{#each entries as movement (movement.id)}<article class="movement-row"><span class="movement-icon" class:movement-in={movement.movementType === 'entry' || movement.movementType === 'item_created'}>{#if movement.movementType === 'entry'}<PackagePlus size={18} />{:else if movement.movementType === 'withdrawal'}<ArrowDownLeft size={18} />{:else if movement.movementType === 'item_created'}<PackagePlus size={18} />{:else}<Trash2 size={18} />{/if}</span><div class="movement-copy"><strong>{movement.itemNameSnapshot}</strong><span>{movement.employeeNameSnapshot} · {movement.matriculaSnapshot} · {movement.itemCode}</span><small>{movement.reason || movementLabel(movement.movementType)} · {formatDate(movement.createdAt?.seconds)}</small></div><div class="movement-quantity" class:entry-quantity={movement.movementType === 'entry' || movement.movementType === 'item_created'}>{#if movement.movementType === 'entry' || movement.movementType === 'withdrawal'}<strong>{movement.movementType === 'entry' ? '+' : '−'}{movement.quantity}</strong><small>{movement.quantityBefore} → {movement.quantityAfter}</small>{:else}<strong>{movement.movementType === 'item_created' ? 'CADASTRADO' : 'EXCLUÍDO'}</strong><small>Saldo: {movement.quantity} {movement.unitSnapshot ?? ''}</small>{/if}</div></article>{/each}</div>
 {/snippet}
