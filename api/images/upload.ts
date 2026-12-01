@@ -6,6 +6,27 @@ import type { VercelRequestLike, VercelResponseLike } from '../_lib/vercel-types
 
 type UploadBody = { itemId?: unknown; uploadId?: unknown; image?: unknown };
 
+function getErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const candidate = error as { code?: unknown; cause?: unknown };
+  if (typeof candidate.code === 'string') return candidate.code;
+  return getErrorCode(candidate.cause);
+}
+
+async function putObjectWithRetry(client: ReturnType<typeof getR2Client>, command: PutObjectCommand) {
+  const transientCodes = new Set(['EPROTO', 'ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN']);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await client.send(command);
+      return;
+    } catch (error) {
+      const code = getErrorCode(error);
+      if (!code || !transientCodes.has(code) || attempt === 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+    }
+  }
+}
+
 export default async function handler(request: VercelRequestLike, response: VercelResponseLike) {
   if (request.method !== 'POST') {
     response.setHeader('Allow', 'POST');
@@ -35,11 +56,11 @@ export default async function handler(request: VercelRequestLike, response: Verc
 
     stage = 'configuração do R2';
     const bucket = getR2Bucket();
-    const client = getR2Client();
+    const client = getR2Client(1);
     const key = `items/${body.itemId}/${uploadId}.webp`;
     const imageUrl = getR2PublicUrl(key);
     stage = 'gravação no R2';
-    await client.send(new PutObjectCommand({
+    await putObjectWithRetry(client, new PutObjectCommand({
       Bucket: bucket,
       Key: key,
       Body: image,
@@ -51,8 +72,12 @@ export default async function handler(request: VercelRequestLike, response: Verc
   } catch (error) {
     if (error instanceof UnauthorizedError) return response.status(401).json({ error: error.message });
     console.error('R2 image upload failed:', { requestId, stage, error });
+    const errorCode = getErrorCode(error);
+    const message = errorCode === 'EPROTO'
+      ? 'A conexão TLS com o R2 falhou após novas tentativas.'
+      : `Falha na etapa de ${stage}. Tente novamente.`;
     return response.status(503).json({
-      error: `Falha na etapa de ${stage}. Tente novamente. Referência: ${requestId}.`
+      error: `${message} Referência: ${requestId}.`
     });
   }
 }
