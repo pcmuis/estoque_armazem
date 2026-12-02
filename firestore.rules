@@ -326,7 +326,10 @@ service cloud.firestore {
       allow read: if isAdmin() || isEmployee();
       allow create: if isAdmin() || validEmployeeItemCode(code);
       allow update: if isAdmin() || (resource.data.itemId == request.resource.data.itemId && validEmployeeItemCode(code));
-      allow delete: if isAdmin() || (resource.data.generated != true && employeeCanDeleteItemCode(code));
+      allow delete: if isAdmin() || (
+        (!('generated' in resource.data) || resource.data.generated != true)
+        && employeeCanDeleteItemCode(code)
+      );
     }
 
     match /itemSequences/{sequenceId} {
