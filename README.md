@@ -42,15 +42,97 @@ O frontend e o arquivo `vercel.json` também precisam ser publicados no Vercel (
 
 ## Almoxarifado (planilha)
 
-Configure a planilha do Google Sheets usada pela busca do almoxarifado:
+As integrações abaixo usam uma conta de serviço do Google. Essa conta fica responsável por ler a planilha e consultar o Firestore no servidor; ela não deve ser adicionada ao frontend.
 
-1. Crie uma planilha com as abas `Exportacao`, `Ajustes` (cabeçalhos da linha 1 conforme [as regras compartilhadas](#almoxarifado-regras-compartilhadas)) e `Sinonimos` (cabeçalhos "Digitado" e "Use este termo").
-2. No mesmo projeto Firebase, ative a Google Sheets API em **Google Cloud Console > APIs e serviços > Biblioteca**.
-3. Gere uma chave da conta de serviço em **Configurações do projeto > Contas de serviço > Gerar nova chave privada**. O e-mail da conta termina em `iam.gserviceaccount.com`.
-4. Compartilhe a planilha com esse e-mail como Editor.
-5. No Vercel, defina `GOOGLE_SERVICE_ACCOUNT_JSON` (o conteúdo inteiro do arquivo JSON) e `SHEET_ID` (o trecho da URL entre `/d/` e `/edit`).
-6. Proteja a aba `Ajustes` em **Dados > Proteger intervalos** para impedir edições manuais.
-7. **Aviso:** a chave dá acesso ao Firestore. Não a coloque no repositório nem no `.env` versionado.
+### 1. Preparar a planilha
+
+1. Crie uma planilha no Google Sheets.
+2. Renomeie ou crie exatamente estas três abas:
+   - `Exportacao`;
+   - `Ajustes`;
+   - `Sinonimos`.
+3. Na aba `Exportacao`, coloque "Exportado em" em A1 e a data/hora em B1. Use cabeçalhos na linha 3 e os dados a partir da linha 4. As colunas obrigatórias são `Codigo` (ou `Código`) e `Quantidade` (ou `Qtd`). Os demais nomes de coluna são preservados pela busca.
+4. Na aba `Ajustes`, use a linha 1 como cabeçalho, nesta ordem: `Data do fato`, `Registrado em`, `Codigo`, `Tipo`, `Variacao`, `Motivo`, `Feito por` e `Chave da operacao`.
+5. Na aba `Sinonimos`, use `Digitado` em A1 e `Use este termo` em B1. O restante é preenchido no formato: termo digitado na coluna A e termo usado na busca na coluna B.
+6. Consulte [as regras compartilhadas](#almoxarifado-regras-compartilhadas) para os formatos de data, quantidade e rotina diária.
+
+Não apague nem reordene linhas da aba `Ajustes`. O sistema adiciona lançamentos no final dela.
+
+### 2. Ativar a API do Google Sheets
+
+1. Entre no [Google Cloud Console](https://console.cloud.google.com/).
+2. Selecione o mesmo projeto do Firebase do aplicativo.
+3. Abra **APIs e serviços > Biblioteca**.
+4. Pesquise por **Google Sheets API** e clique em **Ativar**.
+
+A API precisa estar ativada no projeto que possui a conta de serviço usada pelo Vercel.
+
+### 3. Criar e proteger a conta de serviço
+
+1. No Google Cloud Console, abra **IAM e administração > Contas de serviço**.
+2. Clique em **Criar conta de serviço**.
+3. Dê um nome identificável, por exemplo `estoque-almoxarifado-vercel`.
+4. Conclua a criação e abra a conta criada.
+5. Vá em **Chaves > Adicionar chave > Criar nova chave**.
+6. Selecione o formato **JSON** e faça o download do arquivo.
+
+Anote o e-mail da conta criada. Ele termina em `iam.gserviceaccount.com`. Esse arquivo JSON contém credenciais privadas:
+
+- Nunca coloque o arquivo ou seu conteúdo no Git.
+- Nunca coloque o conteúdo no frontend.
+- Não use o `.env` versionado para a chave real.
+- A chave também dá acesso ao Firestore; trate-a como uma credencial administrativa.
+
+### 4. Compartilhar a planilha
+
+1. Abra a planilha no Google Sheets.
+2. Clique em **Compartilhar**.
+3. Informe o e-mail da conta de serviço terminado em `iam.gserviceaccount.com`.
+4. Selecione a permissão **Editor**.
+5. Envie o compartilhamento.
+
+Depois, abra **Dados > Proteger intervalos** e proteja a aba `Ajustes` contra alterações manuais. Somente o aplicativo, usando a conta de serviço, poderá adicionar linhas.
+
+### 5. Configurar o Vercel
+
+1. Entre no projeto no Vercel.
+2. Abra **Settings > Environment Variables**.
+3. Adicione `GOOGLE_SERVICE_ACCOUNT_JSON`:
+   - o nome exato é `GOOGLE_SERVICE_ACCOUNT_JSON`;
+   - o valor é o conteúdo inteiro do arquivo JSON baixado;
+   - mantenha as quebras de linha do campo `private_key`.
+4. Adicione `SHEET_ID`:
+   - o nome exato é `SHEET_ID`;
+   - copie apenas a parte da URL entre `/d/` e `/edit`;
+   - em `https://docs.google.com/spreadsheets/d/ABC123/edit#gid=0`, o valor é `ABC123`.
+5. Selecione os ambientes onde o projeto deve funcionar, normalmente Production e Preview.
+6. Faça um novo deploy para aplicar as variáveis.
+
+Exemplo de identificação da planilha:
+
+```text
+https://docs.google.com/spreadsheets/d/ABC123/edit
+                                      ^^^^^^
+                                      SHEET_ID
+```
+
+### 6. Configurar o Gemini
+
+Esta configuração é necessária apenas para a etapa que usa IA. Ela não é necessária para busca, leitura ou lançamento no almoxarifado.
+
+1. Entre no [Google AI Studio](https://aistudio.google.com/).
+2. Escolha ou crie um projeto Google Cloud associado.
+3. Abra a área de criação de chaves em **Get API key**.
+4. Crie uma chave de API ou selecione uma chave já existente.
+5. No Vercel, abra **Settings > Environment Variables**.
+6. Adicione estas três variáveis:
+   - `GEMINI_API_KEY`: conteúdo da chave criada no Google AI Studio;
+   - `AI_MODEL`: identificador do modelo Gemini que o servidor poderá usar;
+   - `AI_DAILY_LIMIT`: número inteiro com o limite diário de requisições à IA.
+7. Mantenha `GEMINI_API_KEY` como segredo do servidor e selecione os ambientes necessários.
+8. Faça um novo deploy após adicionar ou alterar as variáveis.
+
+Não coloque `GEMINI_API_KEY` no frontend, no repositório, no `.env` versionado ou em componentes `VITE_`. O modelo e o limite podem ser configurados apenas no servidor.
 
 ## Primeiro acesso administrativo
 
