@@ -158,6 +158,8 @@ Exemplos:
 - Saldo negativo exige confirmação explícita.
 - Bloqueios: B1 vazia ou inválida, código inexistente na Exportacao e código duplicado na Exportacao.
 - Avisos que não bloqueiam: exportação com mais de 24 horas.
+- Duas requisições simultâneas com a mesma chave podem, raramente, gravar duas linhas. O botão desabilitado durante o envio reduz esse risco.
+- Depois de gravar, outras instâncias do servidor podem mostrar o saldo antigo por até 60 segundos, por causa do cache.
 
 ### Rotina diária da equipe
 

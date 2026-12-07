@@ -156,6 +156,60 @@ export async function searchAlmoxarifado(search: string, signal: AbortSignal): P
   return body;
 }
 
+export type AlmoxMovementInput = {
+  codigo: string;
+  tipo: 'retirada' | 'entrada';
+  quantidade: number;
+  motivo: string;
+  dataDoFato: string;
+  chave: string;
+  confirmarNegativo?: boolean;
+  confirmarDataAntiga?: boolean;
+};
+
+export type AlmoxMovementResult = {
+  ok?: boolean;
+  duplicado?: boolean;
+  precisaConfirmarNegativo?: boolean;
+  quantidadePrevista?: number;
+  precisaConfirmarDataAntiga?: boolean;
+  quantidadeAtual?: number;
+  dataAnteriorExportacao?: boolean;
+  error?: string;
+};
+
+export class AlmoxApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'AlmoxApiError';
+  }
+}
+
+export async function recordAlmoxMovement(input: AlmoxMovementInput): Promise<AlmoxMovementResult> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para registrar no almoxarifado.');
+
+  let idToken = await currentUser.getIdToken();
+  let response = await fetch('/api/almox/movimento', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  });
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await fetch('/api/almox/movimento', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input)
+    });
+  }
+
+  const body = await response.json() as AlmoxMovementResult;
+  if (!response.ok) throw new AlmoxApiError(body.error || 'Não foi possível registrar a movimentação.', response.status);
+  return body;
+}
+
 export async function loadAllAdminItems() {
   const { db } = getFirebaseServices();
   const snapshot = await getDocs(query(collection(db, 'items'), orderBy('name'), limit(300)));

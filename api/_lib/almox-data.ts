@@ -29,7 +29,7 @@ export function parseExportDate(value: string | undefined) {
   return new Date(localTime + 3 * 60 * 60 * 1000);
 }
 
-function parseNumber(value: string | undefined) {
+export function parseSheetNumber(value: string | undefined) {
   if (!value?.trim()) return null;
   const normalized = value.trim().includes(',')
     ? value.trim().replace(/\./g, '').replace(',', '.')
@@ -96,7 +96,7 @@ export function createWarehouseItems(
   for (const row of exportRows.slice(3)) {
     const codigo = row[codeIndex]?.trim() ?? '';
     if (!codigo) continue;
-    const quantidade = parseNumber(row[quantityIndex]);
+    const quantidade = parseSheetNumber(row[quantityIndex]);
     if (quantidade === null) {
       throw new Error(`A quantidade do código ${codigo} na aba Exportacao não é um número válido.`);
     }
@@ -118,7 +118,7 @@ export function createWarehouseItems(
         throw new Error(`A Data do fato na linha ${index + 2} da aba Ajustes é inválida.`);
       }
       if (factDate < exportDate) continue;
-      const variation = parseNumber(row[4]);
+      const variation = parseSheetNumber(row[4]);
       if (variation === null) {
         throw new Error(`A Variacao na linha ${index + 2} da aba Ajustes não é um número válido.`);
       }
@@ -144,4 +144,38 @@ export function createWarehouseItems(
     })
     .sort((left, right) => left.codigo.localeCompare(right.codigo, 'pt-BR', { numeric: true, sensitivity: 'base' }))
     .slice(0, 40);
+}
+
+export function getExportQuantity(exportRows: string[][], codigo: string) {
+  const headers = exportRows[2] ?? [];
+  const codeIndex = findHeader(headers, ['Codigo']);
+  const quantityIndex = findHeader(headers, ['Quantidade', 'Qtd']);
+  if (codeIndex < 0) throw new Error('A coluna obrigatória Codigo (ou Código) não foi encontrada na aba Exportacao.');
+  if (quantityIndex < 0) throw new Error('A coluna obrigatória Quantidade (ou Qtd) não foi encontrada na aba Exportacao.');
+
+  const matchingRows = exportRows.slice(3).filter((row) => row[codeIndex]?.trim() === codigo);
+  if (!matchingRows.length) throw new Error(`O código ${codigo} não existe na aba Exportacao.`);
+  if (matchingRows.length > 1) throw new Error(`O código ${codigo} está duplicado na aba Exportacao.`);
+
+  const quantity = parseSheetNumber(matchingRows[0][quantityIndex]);
+  if (quantity === null) throw new Error(`A quantidade do código ${codigo} na aba Exportacao não é um número válido.`);
+  return quantity;
+}
+
+export function sumAdjustmentsSince(adjustmentRows: string[][], codigo: string, exportDate: Date) {
+  let total = 0;
+  for (const [index, row] of adjustmentRows.slice(1).entries()) {
+    if (row[2]?.trim() !== codigo) continue;
+    const factDate = row[0] ? new Date(row[0]) : null;
+    if (!factDate || !Number.isFinite(factDate.getTime())) {
+      throw new Error(`A Data do fato na linha ${index + 2} da aba Ajustes é inválida.`);
+    }
+    if (factDate < exportDate) continue;
+    const variation = parseSheetNumber(row[4]);
+    if (variation === null) {
+      throw new Error(`A Variacao na linha ${index + 2} da aba Ajustes não é um número válido.`);
+    }
+    total += variation;
+  }
+  return Math.round(total * 1000) / 1000;
 }

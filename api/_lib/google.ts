@@ -1,6 +1,9 @@
 import { SignJWT, importPKCS8 } from 'jose';
 
-const sheetsScope = 'https://www.googleapis.com/auth/spreadsheets';
+const googleScopes = [
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/datastore'
+].join(' ');
 const tokenEndpoint = 'https://oauth2.googleapis.com/token';
 const sheetCacheTtl = 60_000;
 
@@ -43,7 +46,7 @@ async function requestAccessToken(): Promise<string> {
     throw new Error('A private_key de GOOGLE_SERVICE_ACCOUNT_JSON é inválida.');
   }
 
-  const assertion = await new SignJWT({ scope: sheetsScope })
+  const assertion = await new SignJWT({ scope: googleScopes })
     .setProtectedHeader({ alg: 'RS256' })
     .setIssuer(clientEmail)
     .setAudience(tokenEndpoint)
@@ -83,13 +86,17 @@ export async function getGoogleAccessToken(): Promise<string> {
   return tokenRequest;
 }
 
-export async function readGoogleSheetTab(tab: 'Exportacao' | 'Ajustes' | 'Sinonimos', range: string) {
+export async function readGoogleSheetTab(
+  tab: 'Exportacao' | 'Ajustes' | 'Sinonimos',
+  range: string,
+  options: { useCache?: boolean } = {}
+) {
   const sheetId = process.env.SHEET_ID;
   if (!sheetId) throw new Error('SHEET_ID não está configurado no Vercel.');
 
   const cacheKey = `${sheetId}:${tab}`;
   const cached = sheetCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.values;
+  if (options.useCache !== false && cached && cached.expiresAt > Date.now()) return cached.values;
 
   const accessToken = await getGoogleAccessToken();
   const encodedRange = encodeURIComponent(`${tab}!${range}`);
@@ -105,6 +112,40 @@ export async function readGoogleSheetTab(tab: 'Exportacao' | 'Ajustes' | 'Sinoni
     throw new Error(`A resposta da aba ${tab} no Google Sheets tem um formato inválido.`);
   }
   const values = (body.values ?? []) as string[][];
-  sheetCache.set(cacheKey, { values, expiresAt: Date.now() + sheetCacheTtl });
+  if (options.useCache !== false) sheetCache.set(cacheKey, { values, expiresAt: Date.now() + sheetCacheTtl });
   return values;
+}
+
+export async function readGoogleFirestoreDocument(projectId: string, documentPath: string) {
+  const accessToken = await getGoogleAccessToken();
+  const encodedPath = documentPath.split('/').map(encodeURIComponent).join('/');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${encodedPath}`;
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`Não foi possível verificar o perfil no Firestore (HTTP ${response.status}).`);
+  }
+  return await response.json() as { fields?: Record<string, { stringValue?: string; booleanValue?: boolean }> };
+}
+
+export async function appendGoogleSheetRow(tab: 'Ajustes', range: string, values: (string | number)[]) {
+  const sheetId = process.env.SHEET_ID;
+  if (!sheetId) throw new Error('SHEET_ID não está configurado no Vercel.');
+
+  const accessToken = await getGoogleAccessToken();
+  const encodedRange = encodeURIComponent(`${tab}!${range}`);
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodedRange}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ majorDimension: 'ROWS', values: [values] })
+  });
+  if (!response.ok) {
+    throw new Error(`Não foi possível gravar o lançamento na aba Ajustes (HTTP ${response.status}).`);
+  }
+  await response.json();
+  sheetCache.delete(`${sheetId}:${tab}`);
 }

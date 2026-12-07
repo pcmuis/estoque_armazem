@@ -10,13 +10,20 @@
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
     deleteItem, deleteStoredImages, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
-    saveEmployee, saveItem, searchAlmoxarifado, signInAdmin, signInEmployee, signOutUser, uploadLegacyImage, uploadOptimizedImage
+    recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, signInAdmin, signInEmployee, signOutUser, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
-  import type { WarehouseSearchResult } from './lib/api';
+  import { AlmoxApiError, type WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
 
   type UserRole = 'admin' | 'employee' | null;
   type Page = 'overview' | 'items' | 'employees' | 'movements';
+  type AlmoxMovementType = 'retirada' | 'entrada';
+  type AlmoxMovementCard = {
+    item: WarehouseSearchResult['itens'][number];
+    nome: string;
+    tipo: AlmoxMovementType;
+    chave: string;
+  };
   type ItemDraft = Omit<InventoryItem, 'id' | 'searchTokens' | 'createdAt' | 'updatedAt' | 'imageUrls' | 'imageObjectKeys'> & { imageUrls: string[]; imageObjectKeys: string[] };
   const emptyItem = () => ({
     name: '', code: '', description: '', category: '', itemType: 'piece' as const,
@@ -47,6 +54,15 @@
   let warehouseLoading = $state(false);
   let warehouseError = $state('');
   let warehouseAbortController: AbortController | null = null;
+  let almoxMovementCard = $state<AlmoxMovementCard | null>(null);
+  let almoxMovementQuantity = $state(1);
+  let almoxMovementDate = $state('');
+  let almoxMovementReason = $state('');
+  let almoxMovementBusy = $state(false);
+  let almoxMovementError = $state('');
+  let almoxMovementConfirmation = $state<'negative' | 'oldDate' | null>(null);
+  let almoxConfirmedNegative = $state(false);
+  let almoxConfirmedOldDate = $state(false);
   let locationFilter = $state('');
   let items = $state<InventoryItem[]>([]);
   let itemCursor = $state<QueryDocumentSnapshot | undefined>();
@@ -147,7 +163,9 @@
 
   $effect(() => {
     const term = search.trim();
-    if (!user || !userRole || page !== 'overview' || selectedItem || !term) {
+    const searchPage = (userRole === 'employee' && page === 'overview') ||
+      (userRole === 'admin' && page === 'items');
+    if (!user || !userRole || !searchPage || selectedItem || !term) {
       warehouseSearch = null;
       warehouseLoading = false;
       warehouseError = '';
@@ -252,6 +270,108 @@
     if (value > 0) return `+${formatWarehouseQuantity(value)}`;
     if (value < 0) return `−${formatWarehouseQuantity(Math.abs(value))}`;
     return formatWarehouseQuantity(0);
+  }
+
+  function localDateTimeValue(date = new Date()) {
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  }
+
+  function openAlmoxMovement(item: WarehouseSearchResult['itens'][number], nome: string, tipo: AlmoxMovementType) {
+    almoxMovementCard = { item, nome, tipo, chave: crypto.randomUUID() };
+    almoxMovementQuantity = 1;
+    almoxMovementDate = localDateTimeValue();
+    almoxMovementReason = '';
+    almoxMovementBusy = false;
+    almoxMovementError = '';
+    almoxMovementConfirmation = null;
+    almoxConfirmedNegative = false;
+    almoxConfirmedOldDate = false;
+  }
+
+  function closeAlmoxMovement() {
+    if (!almoxMovementBusy) almoxMovementCard = null;
+  }
+
+  function isAlmoxFactDateBeforeExport() {
+    const exportDate = warehouseSearch?.dataExportacao;
+    const factDate = new Date(almoxMovementDate);
+    return Boolean(exportDate && Number.isFinite(factDate.getTime()) && factDate < new Date(exportDate));
+  }
+
+  function predictedAlmoxQuantity() {
+    if (!almoxMovementCard) return 0;
+    if (isAlmoxFactDateBeforeExport()) return almoxMovementCard.item.quantidadeAtual;
+    const delta = almoxMovementCard.tipo === 'entrada' ? almoxMovementQuantity : -almoxMovementQuantity;
+    return Math.round((almoxMovementCard.item.quantidadeAtual + delta) * 1000) / 1000;
+  }
+
+  function updateWarehouseQuantity(codigo: string, quantidadeAtual: number) {
+    if (!warehouseSearch) return;
+    warehouseSearch = {
+      ...warehouseSearch,
+      itens: warehouseSearch.itens.map((item) => item.codigo === codigo
+        ? {
+            ...item,
+            quantidadeAtual,
+            variacao: Math.round((quantidadeAtual - item.quantidadeExportada) * 1000) / 1000
+          }
+        : item)
+    };
+  }
+
+  async function submitAlmoxMovement(event: SubmitEvent) {
+    event.preventDefault();
+    const card = almoxMovementCard;
+    if (!card || almoxMovementBusy) return;
+
+    const factDate = new Date(almoxMovementDate);
+    if (!Number.isFinite(factDate.getTime())) {
+      almoxMovementError = 'Informe uma data e hora válidas.';
+      return;
+    }
+
+    almoxMovementBusy = true;
+    almoxMovementError = '';
+    try {
+      const result = await recordAlmoxMovement({
+        codigo: card.item.codigo,
+        tipo: card.tipo,
+        quantidade: almoxMovementQuantity,
+        motivo: almoxMovementReason,
+        dataDoFato: factDate.toISOString(),
+        chave: card.chave,
+        confirmarNegativo: almoxConfirmedNegative,
+        confirmarDataAntiga: almoxConfirmedOldDate
+      });
+
+      if (result.precisaConfirmarDataAntiga) {
+        almoxConfirmedOldDate = true;
+        almoxMovementConfirmation = 'oldDate';
+        almoxMovementError = 'A data tem mais de 30 dias. Confirmar?';
+        return;
+      }
+      if (result.precisaConfirmarNegativo) {
+        almoxConfirmedNegative = true;
+        almoxMovementConfirmation = 'negative';
+        almoxMovementError = `Isso deixa o saldo negativo em ${formatWarehouseQuantity(result.quantidadePrevista ?? predictedAlmoxQuantity())}. Confirmar mesmo assim?`;
+        return;
+      }
+      if (typeof result.quantidadeAtual !== 'number') {
+        throw new Error('A resposta do servidor não informou a quantidade atual.');
+      }
+
+      updateWarehouseQuantity(card.item.codigo, result.quantidadeAtual);
+      successMessage = result.duplicado
+        ? 'Esta operação já estava registrada. Nada foi alterado.'
+        : `Registrado. Quantidade atual: ${formatWarehouseQuantity(result.quantidadeAtual)}.`;
+      almoxMovementCard = null;
+    } catch (error) {
+      almoxMovementError = error instanceof AlmoxApiError
+        ? error.message
+        : 'Não foi possível confirmar. Tocar de novo para tentar outra vez';
+    } finally {
+      almoxMovementBusy = false;
+    }
   }
 
   async function loadAdminData() {
@@ -807,6 +927,7 @@
         <section class="content-section records-page">
           <div class="section-heading"><div><p class="eyebrow">CATÁLOGO</p><h2>Materiais cadastrados</h2></div><button class="primary-action" onclick={openNewItem}><Plus size={18} /> Novo item</button></div>
           <div class="toolbar"><div class="search-box"><Search size={19} /><input bind:value={search} placeholder="Buscar por nome, código ou informação" /></div><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Estante ou prateleira" /></label></div>
+          {@render WarehouseSearchResults()}
           <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>QUANTIDADE</th><th>SITUAÇÃO</th><th></th></tr></thead><tbody>
             {#each adminItems.filter((item) => (!search.trim() || filterItems([item], search).length) && (!locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase()))) as item (item.id)}
               <tr><td><div class="item-cell">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<span class="mini-placeholder"><Boxes size={18} /></span>{/if}<div><strong>{item.name}</strong><small>{item.category || 'Sem categoria'}</small></div></div></td><td>{item.code}</td><td>{locationLabel(item)}</td><td>{item.quantity} {item.unit}</td><td><span class="status-pill" class:status-empty={stockStatus(item) === 'empty'} class:status-low={stockStatus(item) === 'low'}>{item.active ? (stockStatus(item) === 'empty' ? 'SEM ESTOQUE' : stockStatus(item) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL') : 'INATIVO'}</span></td><td><div class="row-actions"><button class="icon-action" aria-label="Adicionar ao estoque" title="Adicionar ao estoque" onclick={() => openAdminMovement(item, 'entry')}><PackagePlus size={17} /></button><button class="icon-action" aria-label="Retirar do estoque" title="Retirar do estoque" onclick={() => openAdminMovement(item, 'withdrawal')}><ArrowDownLeft size={17} /></button><button class="icon-action" aria-label="Editar item" title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={18} /></button><button class="icon-action" aria-label="Excluir item" title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={17} /></button></div></td></tr>
@@ -892,47 +1013,7 @@
             </div>
           {/each}</div>
         {:else}<div class="empty-stock"><Boxes size={27} /><p>Nenhum material encontrado.</p><span>Confira o código ou tente outro termo.</span></div>{/if}
-        {#if search.trim()}
-          <section class="warehouse-search-section" aria-live="polite">
-            <div class="inventory-section-heading">
-              <h2>Almoxarifado{#if warehouseSearch?.dataExportacao} · exportação de {formatWarehouseDate(warehouseSearch.dataExportacao)}{/if}</h2>
-            </div>
-            {#if warehouseSearch}
-              {#if !warehouseSearch.dataExportacao}
-                <p class="warehouse-warning">A data de exportação está vazia ou inválida; não foi possível calcular lançamentos desde a exportação.</p>
-              {/if}
-              {#each warehouseSearch.avisos.filter((warning) => warehouseSearch?.dataExportacao || !warning.includes('data de exportação')) as warning}
-                <p class="warehouse-warning">{warning}</p>
-              {/each}
-              {#if warehouseSearch.itens.length}
-                <div class="warehouse-results">
-                  {#each warehouseSearch.itens as item}
-                    {@const itemName = item.colunas.find((column) => normalize(column.nome) === 'nome')?.valor || item.codigo}
-                    <article class="warehouse-card">
-                      <div class="warehouse-item-heading">
-                        <div><h3>{itemName}</h3><span>{item.codigo}</span></div>
-                        {#if item.duplicado}<span class="warehouse-duplicate">Código duplicado</span>{/if}
-                      </div>
-                      <strong class="warehouse-quantity" class:warehouse-negative={item.quantidadeAtual < 0}>
-                        {#if item.quantidadeAtual === 0}Zerado{:else}{formatWarehouseQuantity(item.quantidadeAtual)}{/if}
-                      </strong>
-                      {#if item.quantidadeAtual < 0}<p class="warehouse-negative-notice">Negativo: confira a planilha</p>{/if}
-                      <p class="warehouse-calculation">
-                        Exportação de {warehouseSearch.dataExportacao ? formatWarehouseDate(warehouseSearch.dataExportacao) : 'data inválida'}: {formatWarehouseQuantity(item.quantidadeExportada)}
-                        · Lançamentos desde então: {formatWarehouseVariation(item.variacao)}
-                        · Atual: {formatWarehouseQuantity(item.quantidadeAtual)}
-                      </p>
-                    </article>
-                  {/each}
-                </div>
-              {:else if !warehouseLoading && !warehouseError}
-                <p class="warehouse-empty">Nenhum item no almoxarifado</p>
-              {/if}
-            {/if}
-            {#if warehouseLoading}<p class="warehouse-loading">Buscando no almoxarifado...</p>{/if}
-            {#if warehouseError}<p class="warehouse-error" role="alert">Não foi possível consultar o almoxarifado: {warehouseError}</p>{/if}
-          </section>
-        {/if}
+        {@render WarehouseSearchResults()}
         {#if hasMoreItems && !search.trim()}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'CARREGAR MAIS ITENS'} <ChevronDown size={18} /></button>{/if}
       </section>
     {/if}
@@ -1012,6 +1093,88 @@
     </dialog>
   </div>
 {/if}
+
+{#if almoxMovementCard}
+  <div class="dialog-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeAlmoxMovement(); }}>
+    <dialog open class="edit-dialog employee-dialog almox-movement-dialog" aria-labelledby="almox-movement-title">
+      <header class="dialog-header">
+        <div><p class="eyebrow">ALMOXARIFADO</p><h2 id="almox-movement-title">{almoxMovementCard.tipo === 'retirada' ? 'Confirmar retirada' : 'Confirmar entrada'}</h2></div>
+        <button class="icon-action" aria-label="Fechar" onclick={closeAlmoxMovement} disabled={almoxMovementBusy}><X size={20} /></button>
+      </header>
+      <form class="dialog-form" onsubmit={submitAlmoxMovement}>
+        <p class="admin-movement-item"><strong>{almoxMovementCard.nome}</strong><span>{almoxMovementCard.item.codigo} · quantidade atual {formatWarehouseQuantity(almoxMovementCard.item.quantidadeAtual)}</span></p>
+        <div class="form-grid admin-movement-fields">
+          <label>Quantidade<input type="number" min="0.001" max="1000000" step="0.001" bind:value={almoxMovementQuantity} required /></label>
+          <label>Data e hora<input type="datetime-local" bind:value={almoxMovementDate} required /></label>
+          <label class="wide-field">Motivo <span>(opcional)</span><input bind:value={almoxMovementReason} maxlength="250" /></label>
+        </div>
+        <p class="balance-preview">Quantidade após: <strong class:danger-text={predictedAlmoxQuantity() < 0}>{formatWarehouseQuantity(predictedAlmoxQuantity())}</strong></p>
+        {#if isAlmoxFactDateBeforeExport() && warehouseSearch?.dataExportacao}
+          <p class="warehouse-warning">Esta data é anterior à exportação de {formatWarehouseDate(warehouseSearch.dataExportacao)}. Essa movimentação já está na quantidade atual e não será descontada de novo.</p>
+        {/if}
+        {#if almoxMovementError}<p class="form-message error-message" role="alert">{almoxMovementError}</p>{/if}
+        <div class="dialog-actions">
+          <button class="quiet-button" type="button" onclick={closeAlmoxMovement} disabled={almoxMovementBusy}>Cancelar</button>
+          <button class="primary-action" type="submit" disabled={almoxMovementBusy || !Number.isFinite(almoxMovementQuantity) || almoxMovementQuantity <= 0}>
+            {almoxMovementBusy ? 'CONFIRMANDO...' : almoxMovementConfirmation ? 'CONFIRMAR MESMO ASSIM' : 'CONFIRMAR'} <Check size={17} />
+          </button>
+        </div>
+      </form>
+    </dialog>
+  </div>
+{/if}
+
+{#snippet WarehouseSearchResults()}
+  {#if search.trim()}
+    <section class="warehouse-search-section" aria-live="polite">
+      <div class="inventory-section-heading">
+        <h2>Almoxarifado{#if warehouseSearch?.dataExportacao} · exportação de {formatWarehouseDate(warehouseSearch.dataExportacao)}{/if}</h2>
+      </div>
+      {#if warehouseSearch}
+        {#if !warehouseSearch.dataExportacao}
+          <p class="warehouse-warning">A data de exportação está vazia ou inválida; não foi possível calcular lançamentos desde a exportação.</p>
+        {/if}
+        {#each warehouseSearch.avisos.filter((warning) => warehouseSearch?.dataExportacao || !warning.includes('data de exportação')) as warning}
+          <p class="warehouse-warning">{warning}</p>
+        {/each}
+        {#if warehouseSearch.itens.length}
+          <div class="warehouse-results">
+            {#each warehouseSearch.itens as item}
+              {@const itemName = item.colunas.find((column) => normalize(column.nome) === 'nome')?.valor || item.codigo}
+              <article class="warehouse-card">
+                <div class="warehouse-item-heading">
+                  <div><h3>{itemName}</h3><span>{item.codigo}</span></div>
+                  {#if item.duplicado}<span class="warehouse-duplicate">Código duplicado</span>{/if}
+                </div>
+                <strong class="warehouse-quantity" class:warehouse-negative={item.quantidadeAtual < 0}>
+                  {#if item.quantidadeAtual === 0}Zerado{:else}{formatWarehouseQuantity(item.quantidadeAtual)}{/if}
+                </strong>
+                {#if item.quantidadeAtual < 0}<p class="warehouse-negative-notice">Negativo: confira a planilha</p>{/if}
+                <p class="warehouse-calculation">
+                  Exportação de {warehouseSearch.dataExportacao ? formatWarehouseDate(warehouseSearch.dataExportacao) : 'data inválida'}: {formatWarehouseQuantity(item.quantidadeExportada)}
+                  · Lançamentos desde então: {formatWarehouseVariation(item.variacao)}
+                  · Atual: {formatWarehouseQuantity(item.quantidadeAtual)}
+                </p>
+                <div class="warehouse-movement-actions">
+                  {#if userRole === 'admin' || employee?.canWithdraw}
+                    <button type="button" class="quiet-button" onclick={() => openAlmoxMovement(item, itemName, 'retirada')}>Retirar</button>
+                  {/if}
+                  {#if userRole === 'admin' || employee?.canAdd}
+                    <button type="button" class="primary-action" onclick={() => openAlmoxMovement(item, itemName, 'entrada')}>Entrada</button>
+                  {/if}
+                </div>
+              </article>
+            {/each}
+          </div>
+        {:else if !warehouseLoading && !warehouseError}
+          <p class="warehouse-empty">Nenhum item no almoxarifado</p>
+        {/if}
+      {/if}
+      {#if warehouseLoading}<p class="warehouse-loading">Buscando no almoxarifado...</p>{/if}
+      {#if warehouseError}<p class="warehouse-error" role="alert">Não foi possível consultar o almoxarifado: {warehouseError}</p>{/if}
+    </section>
+  {/if}
+{/snippet}
 
 {#snippet MovementList(entries: StockMovement[])}
   <div class="movement-list">{#each entries as movement (movement.id)}<article class="movement-row"><span class="movement-icon" class:movement-in={movement.movementType === 'entry' || movement.movementType === 'item_created'}>{#if movement.movementType === 'entry'}<PackagePlus size={18} />{:else if movement.movementType === 'withdrawal'}<ArrowDownLeft size={18} />{:else if movement.movementType === 'item_created'}<PackagePlus size={18} />{:else}<Trash2 size={18} />{/if}</span><div class="movement-copy"><strong>{movement.itemNameSnapshot}</strong><span>{movement.employeeNameSnapshot} · {movement.matriculaSnapshot} · {movement.itemCode}</span><small>{movement.reason || movementLabel(movement.movementType)} · {formatDate(movement.createdAt?.seconds)}</small></div><div class="movement-quantity" class:entry-quantity={movement.movementType === 'entry' || movement.movementType === 'item_created'}>{#if movement.movementType === 'entry' || movement.movementType === 'withdrawal'}<strong>{movement.movementType === 'entry' ? '+' : '−'}{movement.quantity}</strong><small>{movement.quantityBefore} → {movement.quantityAfter}</small>{:else}<strong>{movement.movementType === 'item_created' ? 'CADASTRADO' : 'EXCLUÍDO'}</strong><small>Saldo: {movement.quantity} {movement.unitSnapshot ?? ''}</small>{/if}</div></article>{/each}</div>
