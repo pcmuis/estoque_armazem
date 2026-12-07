@@ -14,6 +14,10 @@ type ServiceAccount = {
 
 type CachedToken = { token: string; expiresAt: number };
 type CachedSheet = { values: string[][]; expiresAt: number };
+export type GoogleFirestoreDocument = {
+  name: string;
+  fields?: Record<string, unknown>;
+};
 
 let cachedToken: CachedToken | undefined;
 let tokenRequest: Promise<string> | undefined;
@@ -126,6 +130,79 @@ export async function readGoogleFirestoreDocument(projectId: string, documentPat
     throw new Error(`Não foi possível verificar o perfil no Firestore (HTTP ${response.status}).`);
   }
   return await response.json() as { fields?: Record<string, { stringValue?: string; booleanValue?: boolean }> };
+}
+
+export async function queryGoogleFirestore(
+  projectId: string,
+  structuredQuery: Record<string, unknown>
+): Promise<GoogleFirestoreDocument[]> {
+  const accessToken = await getGoogleAccessToken();
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents:runQuery`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ structuredQuery })
+  });
+  if (!response.ok) {
+    throw new Error(`Não foi possível buscar os produtos ativos no Firestore (HTTP ${response.status}).`);
+  }
+  const body = await response.json() as { document?: GoogleFirestoreDocument }[];
+  if (!Array.isArray(body)) throw new Error('A consulta de produtos no Firestore devolveu um formato inválido.');
+  return body.flatMap((entry) => entry.document ? [entry.document] : []);
+}
+
+export async function batchReadGoogleFirestoreDocuments(projectId: string, documentPaths: string[]) {
+  const documents: GoogleFirestoreDocument[] = [];
+  for (let index = 0; index < documentPaths.length; index += 100) {
+    const accessToken = await getGoogleAccessToken();
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents:batchGet`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        documents: documentPaths.slice(index, index + 100)
+          .map((path) => `projects/${projectId}/databases/(default)/documents/${path}`)
+      })
+    });
+    if (!response.ok) {
+      throw new Error(`Não foi possível ler o cache de fotos no Firestore (HTTP ${response.status}).`);
+    }
+    const body = await response.json() as { found?: GoogleFirestoreDocument }[];
+    if (!Array.isArray(body)) throw new Error('A leitura do cache de fotos devolveu um formato inválido.');
+    documents.push(...body.flatMap((entry) => entry.found ? [entry.found] : []));
+  }
+  return documents;
+}
+
+export async function writeGoogleFirestoreDocument(
+  projectId: string,
+  documentPath: string,
+  fields: Record<string, unknown>,
+  fieldPaths: string[]
+) {
+  const accessToken = await getGoogleAccessToken();
+  const documentName = `projects/${projectId}/databases/(default)/documents/${documentPath}`;
+  const query = new URLSearchParams();
+  for (const fieldPath of fieldPaths) query.append('updateMask.fieldPaths', fieldPath);
+  const url = `https://firestore.googleapis.com/v1/${documentName}?${query.toString()}`;
+  const response = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ name: documentName, fields })
+  });
+  if (!response.ok) {
+    throw new Error(`Não foi possível gravar a leitura da foto no Firestore (HTTP ${response.status}).`);
+  }
+  await response.json();
 }
 
 export async function incrementGoogleFirestoreInteger(

@@ -120,7 +120,7 @@ https://docs.google.com/spreadsheets/d/ABC123/edit
 
 ## Busca com IA (Gemini)
 
-A IA interpreta perguntas sobre o almoxarifado, mas não grava lançamentos. Retiradas e entradas continuam exigindo o cartão de confirmação e validação do servidor. A busca normal e o estoque A5 continuam disponíveis quando a IA estiver desligada ou indisponível.
+A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas não grava lançamentos. Retiradas e entradas do almoxarifado continuam exigindo o cartão de confirmação; movimentações de produtos do site usam o fluxo já existente. A busca normal e o estoque A5 continuam disponíveis quando a IA estiver desligada ou indisponível.
 
 ### Criar a chave no AI Studio
 
@@ -135,6 +135,7 @@ A IA interpreta perguntas sobre o almoxarifado, mas não grava lançamentos. Ret
 - Na verificação, o AI Studio mostrou 15 RPM, 250.000 TPM e 500 RPD para o projeto. Os limites dependem do projeto/tier e podem mudar; confira **AI Studio > Rate limits** antes de publicar.
 - Configure `AI_DAILY_LIMIT=400`, aproximadamente 80% dos 500 RPD verificados, para reservar margem para testes. Esse é o limite interno do aplicativo, não uma cota fornecida pelo Google.
 - `AI_RPM_LIMIT=4` limita as chamadas ao modelo por minuto por instância (padrão 4). Cada usuário também é limitado a 10 perguntas por minuto.
+- `AI_FOTOS_ATIVAS=false` mantém a leitura de fotos do site desligada por padrão. Para habilitá-la, configure `true`; são baixadas somente imagens WebP do host definido em `R2_PUBLIC_BASE_URL`, e leituras confiáveis são armazenadas no cache privado `fotoLeituras`. A coluna Foto da planilha nunca é lida pela IA.
 - Para desligar a IA sem interromper a busca normal, defina `AI_DAILY_LIMIT=0` no Vercel e faça um novo deploy. A API passa a responder com fallback para busca simples; o A5 e a pesquisa normal continuam funcionando.
 
 ### Configurar no Vercel
@@ -145,9 +146,10 @@ A IA interpreta perguntas sobre o almoxarifado, mas não grava lançamentos. Ret
    - `AI_MODEL`: `gemini-3.5-flash-lite`;
    - `AI_DAILY_LIMIT`: limite diário inteiro, por exemplo `400`; use `0` para desligar;
    - `AI_RPM_LIMIT`: limite global por minuto, por exemplo `4` (opcional; padrão `4`).
+   - `AI_FOTOS_ATIVAS`: `false` (padrão recomendado) ou `true` para habilitar leitura opcional de fotos WebP de produtos do site.
 3. Salve e faça um novo deploy para aplicar as variáveis.
 
-Nunca use prefixo `VITE_` para a chave Gemini. O servidor envia ao modelo somente a pergunta e os campos de item/localização permitidos em [docs/almoxarifado.md](./docs/almoxarifado.md); não envia dados de mantenedores, preços, fornecedores, data de exportação nem URLs de fotos.
+Nunca use prefixo `VITE_` para a chave Gemini. A equipe aprovou o envio limitado dos campos descritos em [docs/almoxarifado.md](./docs/almoxarifado.md) ao Google Gemini API. Nomes de mantenedores, matrículas, e-mails, preços, fornecedores, datas de exportação e URLs não são enviados. Fotos do site só são enviadas com `AI_FOTOS_ATIVAS=true`; a coluna Foto da planilha não é usada.
 
 ## Primeiro acesso administrativo
 
@@ -276,4 +278,4 @@ Exemplos:
 ### Variáveis de ambiente
 
 - Etapas 1 e 2: `GOOGLE_SERVICE_ACCOUNT_JSON` e `SHEET_ID`.
-- Etapa 3: `GEMINI_API_KEY`, `AI_MODEL`, `AI_DAILY_LIMIT` e `AI_RPM_LIMIT`.
+- Etapas 3 e 4: `GEMINI_API_KEY`, `AI_MODEL`, `AI_DAILY_LIMIT`, `AI_RPM_LIMIT` e `AI_FOTOS_ATIVAS` (padrão `false`).

@@ -9,7 +9,7 @@
   import type { QueryDocumentSnapshot } from 'firebase/firestore';
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
-    deleteItem, deleteStoredImages, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
+    deleteItem, deleteStoredImages, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
     recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
   import { AlmoxApiError, type AlmoxAiSearchResult, type WarehouseSearchResult } from './lib/api';
@@ -73,6 +73,7 @@
   let almoxConfirmedOldDate = $state(false);
   let locationFilter = $state('');
   let items = $state<InventoryItem[]>([]);
+  let aiSiteItems = $state<Record<string, InventoryItem>>({});
   let itemCursor = $state<QueryDocumentSnapshot | undefined>();
   let hasMoreItems = $state(false);
   let loadingMore = $state(false);
@@ -301,6 +302,16 @@
     return `${part('day')}/${part('month')} ${part('hour')}:${part('minute')}`;
   }
 
+  function formatPhotoReadDate(value: string) {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    return new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: '2-digit'
+    }).format(date);
+  }
+
   function formatWarehouseQuantity(value: number) {
     return new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(value);
   }
@@ -325,6 +336,15 @@
     almoxMovementConfirmation = null;
     almoxConfirmedNegative = false;
     almoxConfirmedOldDate = false;
+  }
+
+  function openAiSiteMovement(item: InventoryItem, intent: 'retirar' | 'entrada', quantity = 1) {
+    openItemDetails(item);
+    movementType = intent === 'retirar' ? 'withdrawal' : 'entry';
+    movementQuantity = quantity;
+    movementReason = '';
+    pendingMovementKey = '';
+    pendingMovementFingerprint = '';
   }
 
   function getPacificDate(date: Date) {
@@ -360,7 +380,7 @@
     warehouseAiDisabledReason = reason;
     const delay = reason === 'rate_limit'
       ? 60_000
-      : reason === 'quota'
+      : reason === 'quota' || reason === 'disabled'
         ? Math.max(1_000, nextPacificMidnight() - Date.now())
         : 10 * 60_000;
     warehouseAiCooldownUntil = Date.now() + delay;
@@ -386,16 +406,52 @@
         disableWarehouseAi(result.fallbackReason);
         return;
       }
-      if (result.mode !== 'ai' || (result.intencao !== 'retirar' && result.intencao !== 'entrada') || result.results?.length !== 1) return;
+      if (result.mode !== 'ai') return;
+      const isAction = result.intencao === 'retirar' || result.intencao === 'entrada';
+      const siteResults = result.resultados?.filter((item) => item.fonte === 'site') ?? [];
+      const itemsToLoad = siteResults.filter((item) =>
+        !findSiteInventoryItem(item.id) && (item.fotos.length > 0 || (isAction && result.permitido === true))
+      );
+      await Promise.all(itemsToLoad.map(async (item) => {
+        try {
+          const loaded = await loadActiveItem(item.id);
+          if (loaded) aiSiteItems = { ...aiSiteItems, [loaded.id]: loaded };
+        } catch (error) {
+          console.error('Could not load a site search result:', { itemId: item.id, error });
+          warehouseAiNotice = 'Alguns produtos não puderam ser carregados para exibir fotos ou movimentações.';
+        }
+      }));
+      if (controller.signal.aborted || search.trim() !== term ||
+          (result.intencao !== 'retirar' && result.intencao !== 'entrada') ||
+          result.resultados?.length !== 1) return;
       if (result.permitido !== true) {
         warehouseAiNotice = 'Você não tem permissão para esta operação';
         return;
       }
-      const item = result.results[0];
+      const item = result.resultados[0];
       if (!item) return;
       if (warehouseSearch) warehouseSearch = { ...warehouseSearch, dataExportacao: result.dataExportacao ?? null };
       else warehouseSearch = { dataExportacao: result.dataExportacao ?? null, avisos: result.avisos ?? [], itens: [] };
-      openAlmoxMovement(item.item, item.nome, result.intencao === 'retirar' ? 'retirada' : 'entrada', result.quantidadeSugerida ?? 1);
+      if (item.fonte === 'almox') {
+        openAlmoxMovement(item.item, item.nome, result.intencao === 'retirar' ? 'retirada' : 'entrada', result.quantidadeSugerida ?? 1);
+      } else {
+        let siteItem: InventoryItem | null | undefined = findSiteInventoryItem(item.id);
+        if (!siteItem) {
+          try {
+            siteItem = await loadActiveItem(item.id);
+          } catch (error) {
+            console.error('Could not load the selected site item:', error);
+            warehouseAiNotice = 'Não foi possível abrir o produto para movimentação.';
+            return;
+          }
+        }
+        if (controller.signal.aborted || search.trim() !== term) return;
+        if (!siteItem) {
+          warehouseAiNotice = 'Atualize a busca para abrir a movimentação deste item.';
+          return;
+        }
+        openAiSiteMovement(siteItem, result.intencao, result.quantidadeSugerida ?? 1);
+      }
     } catch (error) {
       if (!controller.signal.aborted && search.trim() === term) {
         console.error('AI warehouse request failed:', error);
@@ -448,21 +504,29 @@
           : item)
       };
     }
-    if (warehouseAiSearch?.mode === 'ai' && warehouseAiSearch.results) {
+    if (warehouseAiSearch?.mode === 'ai' && warehouseAiSearch.resultados) {
       warehouseAiSearch = {
         ...warehouseAiSearch,
-        results: warehouseAiSearch.results.map((result) => result.codigo === codigo
-          ? {
+        resultados: warehouseAiSearch.resultados.map((result) => {
+          if (result.codigo !== codigo) return result;
+          if (result.fonte === 'almox') {
+            return {
               ...result,
-              quantidadeAtual,
-              situacao: quantidadeAtual === 0 ? 'Zerado' : quantidadeAtual < 0 ? 'Negativo' : 'Disponível',
+              quantidade: quantidadeAtual,
+              situacao: quantidadeAtual === 0 ? 'Zerado' as const : quantidadeAtual < 0 ? 'Negativo' as const : 'Disponível' as const,
               item: {
                 ...result.item,
                 quantidadeAtual,
                 variacao: Math.round((quantidadeAtual - result.item.quantidadeExportada) * 1000) / 1000
               }
-            }
-          : result)
+            };
+          }
+          const siteItem = findSiteInventoryItem(result.id);
+          const situation = quantidadeAtual < 0 ? 'Negativo' as const :
+            quantidadeAtual === 0 ? 'Zerado' as const :
+              siteItem && quantidadeAtual <= siteItem.minimumStock ? 'Baixo' as const : 'Disponível' as const;
+          return { ...result, quantidade: quantidadeAtual, situacao: situation };
+        })
       };
     }
   }
@@ -926,6 +990,9 @@
   function itemImages(item: InventoryItem) {
     return item.imageUrls?.length ? item.imageUrls : item.imageUrl ? [item.imageUrl] : [];
   }
+  function findSiteInventoryItem(itemId: string) {
+    return aiSiteItems[itemId] ?? [...items, ...adminItems].find((item) => item.id === itemId);
+  }
   function itemTypeLabel(type: InventoryItem['itemType']) {
     return ({ piece: 'Peça', component: 'Componente', tool: 'Ferramenta', machine: 'Máquina' })[type];
   }
@@ -1276,51 +1343,104 @@
   {#if search.trim()}
     <section class="warehouse-search-section" aria-live="polite">
       <div class="inventory-section-heading">
-        <h2>Almoxarifado{#if warehouseSearch?.dataExportacao ?? warehouseAiSearch?.dataExportacao} · exportação de {formatWarehouseDate((warehouseSearch?.dataExportacao ?? warehouseAiSearch?.dataExportacao)!)}{/if}</h2>
+        <h2>{warehouseAiSearch?.mode === 'ai' ? 'Busca nos estoques' : 'Almoxarifado'}{#if warehouseAiSearch?.mode !== 'ai' && (warehouseSearch?.dataExportacao ?? warehouseAiSearch?.dataExportacao)} · exportação de {formatWarehouseDate((warehouseSearch?.dataExportacao ?? warehouseAiSearch?.dataExportacao)!)}{/if}</h2>
         {#if warehouseAiSearch}
           <span class="ai-mode-badge">{warehouseAiSearch.mode === 'ai' ? 'IA' : 'Busca simples'}</span>
         {/if}
       </div>
       {#if warehouseAiLoading}<p class="warehouse-loading">Consultando IA...</p>{/if}
       {#if warehouseAiSearch?.mode === 'ai'}
+        {@const aiResults = warehouseAiSearch.resultados ?? []}
+        {@const warehouseResults = aiResults.filter((item) => item.fonte === 'almox')}
+        {@const siteResults = aiResults.filter((item) => item.fonte === 'site')}
         <div class="warehouse-ai-answer">
           <p>{warehouseAiSearch.resposta}</p>
           {#if warehouseAiNotice}<p class="warehouse-warning" role="status">{warehouseAiNotice}</p>{/if}
-          {#if warehouseAiSearch.precisaFoto && warehouseAiSearch.results?.some((result) => result.temFoto)}
-            <p class="warehouse-calculation">Confira a foto do item para verificar os detalhes.</p>
+          {#if (warehouseAiSearch.intencao === 'retirar' || warehouseAiSearch.intencao === 'entrada') && warehouseAiSearch.permitido === false}
+            <p class="warehouse-warning" role="alert">Você não tem permissão para esta operação</p>
           {/if}
         </div>
         {#each warehouseAiSearch.avisos ?? [] as warning}
           <p class="warehouse-warning">{warning}</p>
         {/each}
         {#if warehouseAiSearch.notFound}
-          <p class="warehouse-empty">Nenhum item no almoxarifado</p>
-        {:else if warehouseAiSearch.results?.length}
-          <div class="warehouse-results">
-            {#each warehouseAiSearch.results as item}
-              <article class="warehouse-card">
-                <div class="warehouse-item-heading">
-                  <div><h3>{item.nome}</h3><span>{item.codigo}</span></div>
-                  <span class="warehouse-situation" class:warehouse-negative={item.quantidadeAtual < 0}>{item.situacao}</span>
-                </div>
-                <strong class="warehouse-quantity" class:warehouse-negative={item.quantidadeAtual < 0}>
-                  {#if item.quantidadeAtual === 0}Zerado{:else}{formatWarehouseQuantity(item.quantidadeAtual)}{/if}
-                </strong>
-                {#if item.quantidadeAtual < 0}<p class="warehouse-negative-notice">Negativo: confira a planilha</p>{/if}
-                {#if item.motivo}<p class="warehouse-calculation">{item.motivo}</p>{/if}
-                {#if (warehouseAiSearch.intencao === 'retirar' || warehouseAiSearch.intencao === 'entrada') && warehouseAiSearch.permitido === null}
-                  <div class="warehouse-movement-actions">
-                    {#if userRole === 'admin' || employee?.canWithdraw}
-                      <button type="button" class="quiet-button" onclick={() => openAlmoxMovement(item.item, item.nome, 'retirada')}>Retirar</button>
-                    {/if}
-                    {#if userRole === 'admin' || employee?.canAdd}
-                      <button type="button" class="primary-action" onclick={() => openAlmoxMovement(item.item, item.nome, 'entrada')}>Entrada</button>
-                    {/if}
+          <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
+          <p class="warehouse-empty">Nenhum resultado no almoxarifado.</p>
+          <div class="inventory-section-heading"><h2>Site</h2></div>
+          <p class="warehouse-empty">Nenhum resultado no site.</p>
+        {:else}
+          <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
+          {#if warehouseResults.length}
+            <div class="warehouse-results">
+              {#each warehouseResults as item}
+                <article class="warehouse-card">
+                  <div class="warehouse-item-heading">
+                    <div><h3>{item.nome}</h3><span>{item.codigo}</span></div>
+                    <span class="warehouse-situation" class:warehouse-negative={item.quantidade < 0}>{item.situacao}</span>
                   </div>
-                {/if}
-              </article>
-            {/each}
-          </div>
+                  {#if item.item.duplicado}<span class="warehouse-duplicate">Código duplicado</span>{/if}
+                  <strong class="warehouse-quantity" class:warehouse-negative={item.quantidade < 0}>
+                    {#if item.quantidade === 0}Zerado{:else}{formatWarehouseQuantity(item.quantidade)}{/if}
+                  </strong>
+                  {#if item.quantidade < 0}<p class="warehouse-negative-notice">Negativo: confira a planilha</p>{/if}
+                  {#if item.motivo}<p class="warehouse-calculation">{item.motivo}</p>{/if}
+                  {#if (warehouseAiSearch.intencao === 'retirar' || warehouseAiSearch.intencao === 'entrada') && warehouseAiSearch.permitido === true && !item.item.duplicado}
+                    <div class="warehouse-movement-actions">
+                      {#if warehouseAiSearch.intencao === 'retirar'}
+                        <button type="button" class="quiet-button" onclick={() => openAlmoxMovement(item.item, item.nome, 'retirada')}>Retirar</button>
+                      {:else}
+                        <button type="button" class="primary-action" onclick={() => openAlmoxMovement(item.item, item.nome, 'entrada')}>Entrada</button>
+                      {/if}
+                    </div>
+                  {/if}
+                </article>
+              {/each}
+            </div>
+          {:else}
+            <p class="warehouse-empty">Nenhum resultado no almoxarifado.</p>
+          {/if}
+          <div class="inventory-section-heading"><h2>Site</h2></div>
+          {#if siteResults.length}
+            <div class="warehouse-results">
+              {#each siteResults as item}
+                {@const inventoryItem = findSiteInventoryItem(item.id)}
+                <article class="warehouse-card">
+                  <div class="warehouse-item-heading">
+                    <div><h3>{item.nome}</h3><span>{item.codigo}</span></div>
+                    <span class="warehouse-situation" class:warehouse-negative={item.quantidade < 0}>{item.situacao}</span>
+                  </div>
+                  {#each item.fotos as photo}
+                    {@const image = inventoryItem ? itemImages(inventoryItem)[photo.indice] : ''}
+                    {#if image}
+                      <div class="ai-photo-result">
+                        <img src={image} alt={`Foto ${photo.indice + 1} de ${item.nome}`} loading="lazy" />
+                        <div><strong>{photo.origem === 'cache' ? `Lido na foto em ${formatPhotoReadDate(photo.lidoEm ?? '')}` : 'Lido na foto'}</strong>
+                          {#if photo.evidencia}<small>{photo.evidencia}</small>{/if}
+                          <small>Confira na foto antes de usar.</small>
+                        </div>
+                      </div>
+                    {/if}
+                  {/each}
+                  <strong class="warehouse-quantity" class:warehouse-negative={item.quantidade < 0}>
+                    {#if item.quantidade === 0}Zerado {item.unidade}{:else}{formatWarehouseQuantity(item.quantidade)} {item.unidade}{/if}
+                  </strong>
+                  {#if item.quantidade < 0}<p class="warehouse-negative-notice">Negativo: confira o cadastro</p>{/if}
+                  {#if item.motivo}<p class="warehouse-calculation">{item.motivo}</p>{/if}
+                  {#if (warehouseAiSearch.intencao === 'retirar' || warehouseAiSearch.intencao === 'entrada') && warehouseAiSearch.permitido === true && inventoryItem}
+                    <div class="warehouse-movement-actions">
+                      {#if warehouseAiSearch.intencao === 'retirar'}
+                        <button type="button" class="quiet-button" onclick={() => openAiSiteMovement(inventoryItem, 'retirar')}>Retirar</button>
+                      {:else}
+                        <button type="button" class="primary-action" onclick={() => openAiSiteMovement(inventoryItem, 'entrada')}>Entrada</button>
+                      {/if}
+                    </div>
+                  {/if}
+                </article>
+              {/each}
+            </div>
+          {:else}
+            <p class="warehouse-empty">Nenhum resultado no site.</p>
+          {/if}
         {/if}
       {:else if warehouseSearch}
         {#if !warehouseSearch.dataExportacao}

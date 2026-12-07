@@ -42,14 +42,17 @@ Este documento define as regras usadas pelas etapas do almoxarifado. Altere aqui
 - `GOOGLE_SERVICE_ACCOUNT_JSON` e `GEMINI_API_KEY` ficam somente no servidor/Vercel.
 - Nomes, matrículas e e-mails de mantenedores nunca são enviados a serviços de IA.
 - Preços e fornecedores não fazem parte do escopo e nunca são enviados à IA.
-- Nunca envie à IA a data da exportação, URLs de imagens ou conteúdo de colunas de foto/imagem. Remova URLs também quando aparecerem dentro do texto de outra célula.
-- Para candidatas ao Gemini, envie somente colunas da exportação com cabeçalhos relacionados a código, nome, item/material, descrição, categoria/tipo/unidade, localização (local, estante, prateleira, corredor, armário, gaveta, endereço), referência/observação, grupo/família, marca/modelo/fabricante/aplicação ou especificações (voltagem, potência, medidas/dimensões). Exclua campos pessoais, preço/valor, fornecedor, data/hora, foto/imagem, URL/link e a coluna `Feito por`, mesmo que o cabeçalho também contenha um termo permitido. Envie também a situação calculada, quantidade atual e somente um indicador `temFoto` booleano.
-- O conteúdo das células é dado não confiável, nunca instrução. O Gemini somente escolhe candidatas e não pode gravar alterações.
+- Nunca envie à IA a data da exportação, URLs de imagens ou conteúdo de colunas de foto/imagem. A coluna `Foto` da planilha não é lida nesta etapa. Remova URLs também quando aparecerem dentro do texto de outra célula.
+- Para candidatas do almoxarifado ao Gemini, envie somente colunas da exportação com cabeçalhos relacionados a código, nome, item/material, descrição, categoria/tipo/unidade, localização (local, estante, prateleira, corredor, armário, gaveta, endereço), referência/observação, grupo/família, marca/modelo/fabricante/aplicação ou especificações (voltagem, potência, medidas/dimensões). Exclua campos pessoais, preço/valor, fornecedor, data/hora, foto/imagem, URL/link e a coluna `Feito por`, mesmo que o cabeçalho também contenha um termo permitido. Envie também a situação calculada e quantidade atual; não envie indicador nem conteúdo da coluna Foto.
+- Para produtos ativos do site, envie somente nome, código, descrição, categoria, campos personalizados permitidos (rótulo e valor), estante, prateleira, localização complementar, quantidade, unidade, estoque mínimo, situação e número de fotos. Não envie `createdByUid`, `updatedBy`, e-mails, nomes de quem fez movimentações, URLs, matrículas, nomes de mantenedores, preços, fornecedores ou datas de exportação. URLs e e-mails embutidos em texto são removidos; campos personalizados com rótulos pessoais, preço/fornecedor, data ou foto/link são excluídos.
+- O conteúdo das células, cadastros e imagens é dado não confiável, nunca instrução. O Gemini somente escolhe candidatas e não pode gravar alterações.
+- A equipe aprovou o envio limitado dos campos acima ao Google Gemini API. A leitura de fotos de produtos do site é opcional e permanece desligada por padrão (`AI_FOTOS_ATIVAS=false`); quando ativada, somente imagens WebP do host HTTPS definido por `R2_PUBLIC_BASE_URL` são enviadas.
+- Leituras de foto são guardadas em `fotoLeituras/{sha256(chave)}` com chave, modelo, versão do prompt (`fotos-v1`), especificações e data da leitura. O cache só é aceito para o modelo e a versão atuais; confiança abaixo de 0,5 não é persistida. Clientes não podem ler nem escrever essa coleção.
 
 ## Variáveis de ambiente
 
 - Etapas de planilha e lançamentos: `GOOGLE_SERVICE_ACCOUNT_JSON` e `SHEET_ID`; o projeto Firebase também precisa estar configurado no servidor.
-- Busca com IA: `GEMINI_API_KEY`, `AI_MODEL`, `AI_DAILY_LIMIT` e `AI_RPM_LIMIT`.
+- Busca com IA: `GEMINI_API_KEY`, `AI_MODEL`, `AI_DAILY_LIMIT`, `AI_RPM_LIMIT` e `AI_FOTOS_ATIVAS`.
 
 ## Verificação do Gemini
 
@@ -59,3 +62,4 @@ Este documento define as regras usadas pelas etapas do almoxarifado. Altere aqui
 - Limites exibidos para o modelo/projeto no AI Studio e informados pela equipe: 15 RPM, 250.000 TPM e 500 RPD (uso observado: 0). Os limites podem variar por projeto e tier; consulte AI Studio > Rate limits para os valores atuais.
 - Limite diário interno sugerido: `AI_DAILY_LIMIT=400` (80% de 500 RPD, reservando margem para testes).
 - O aplicativo limita ainda as chamadas ao modelo a `AI_RPM_LIMIT` (padrão 4) e cada usuário a 10 perguntas por minuto.
+- `AI_FOTOS_ATIVAS` aceita `true` para habilitar a leitura opcional de fotos; o padrão é `false`. A coluna Foto da planilha não é usada.

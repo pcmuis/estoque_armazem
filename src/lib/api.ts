@@ -120,6 +120,13 @@ export async function listItems(search: string, cursor?: QueryDocumentSnapshot) 
   return { items: snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InventoryItem), cursor: snapshot.docs.at(-1) };
 }
 
+export async function loadActiveItem(itemId: string): Promise<InventoryItem | null> {
+  const { db } = getFirebaseServices();
+  const snapshot = await getDoc(doc(db, 'items', itemId));
+  if (!snapshot.exists() || snapshot.get('active') !== true) return null;
+  return { id: snapshot.id, ...snapshot.data() } as InventoryItem;
+}
+
 export type WarehouseSearchResult = {
   dataExportacao: string | null;
   avisos: string[];
@@ -157,28 +164,41 @@ export async function searchAlmoxarifado(search: string, signal: AbortSignal): P
 }
 
 type AlmoxAiItemResult = {
+  fonte: 'almox';
+  id: string;
   codigo: string;
   nome: string;
   motivo: string;
-  temFoto: boolean;
-  situacao: 'Disponível' | 'Zerado' | 'Negativo';
-  quantidadeAtual: number;
+  situacao: 'Disponível' | 'Baixo' | 'Zerado' | 'Negativo';
+  quantidade: number;
+  fotos: { indice: number; origem: 'foto' | 'cache'; evidencia: string | null; lidoEm: string | null }[];
   item: WarehouseSearchResult['itens'][number];
+};
+
+type SiteAiItemResult = {
+  fonte: 'site';
+  id: string;
+  codigo: string;
+  nome: string;
+  motivo: string;
+  situacao: 'Disponível' | 'Baixo' | 'Zerado' | 'Negativo';
+  quantidade: number;
+  unidade: string;
+  fotos: { indice: number; origem: 'foto' | 'cache'; evidencia: string | null; lidoEm: string | null }[];
 };
 
 export type AlmoxAiSearchResult = {
   mode: 'ai' | 'fallback';
-  fallbackReason?: 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | null;
+  fallbackReason?: 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | 'disabled' | null;
   intencao?: 'consultar' | 'retirar' | 'entrada' | 'fora_do_escopo';
   resposta?: string;
   notFound?: boolean;
-  precisaFoto?: boolean;
   quantidadeSugerida?: number | null;
   permitido?: boolean | null;
   totalEncontrados?: number;
   dataExportacao?: string | null;
   avisos?: string[];
-  results?: AlmoxAiItemResult[];
+  resultados?: (AlmoxAiItemResult | SiteAiItemResult)[];
 };
 
 export async function searchAlmoxarifadoWithAi(query: string, signal: AbortSignal): Promise<AlmoxAiSearchResult> {

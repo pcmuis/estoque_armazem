@@ -10,7 +10,8 @@ const stopWords = new Set([
 
 const privateOrExcludedColumnTokens = new Set([
   'fornecedor', 'preco', 'valor', 'data', 'hora', 'timestamp', 'email', 'matricula', 'cpf', 'telefone',
-  'funcionario', 'mantenedor', 'feito', 'foto', 'imagem', 'image', 'photo', 'url', 'link'
+  'funcionario', 'mantenedor', 'responsavel', 'colaborador', 'usuario', 'retirado', 'registrado',
+  'feito', 'foto', 'imagem', 'image', 'photo', 'url', 'link'
 ]);
 const allowedColumnTokens = new Set([
   'codigo', 'nome', 'item', 'material', 'descricao', 'categoria', 'tipo', 'unidade', 'localizacao',
@@ -26,7 +27,6 @@ export type AlmoxCandidate = {
   variacao: number;
   quantidadeAtual: number;
   situacao: 'Disponível' | 'Zerado' | 'Negativo';
-  temFoto: boolean;
   duplicado: boolean;
   colunas: SheetColumn[];
   pontuacao: number;
@@ -39,6 +39,7 @@ export type AlmoxCandidatesResult = {
   dataExportacao: string | null;
   avisos: string[];
   quantidadeLinhasAjustes: number;
+  termos: string[];
 };
 
 function isAllowedAiColumn(header: string) {
@@ -84,7 +85,11 @@ function candidateText(columns: SheetColumn[]) {
 }
 
 function removeUrls(value: string) {
-  return value.replace(/(?:https?:\/\/|www\.)\S+/gi, '').trim();
+  return value
+    .replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=]+/gi, '')
+    .replace(/(?:https?|ftp):\/\/\S+|mailto:\S+|www\.\S+/gi, '')
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '')
+    .trim();
 }
 
 function scoreCandidate(queryTerms: string[], codigo: string, text: string, situacao: string) {
@@ -129,15 +134,14 @@ export async function buscarCandidatas(query: string): Promise<AlmoxCandidatesRe
     const codigo = row[codeIndex]?.trim() ?? '';
     if (!codigo) continue;
 
-    const allColumns = headers
-      .map((nome, index) => ({ nome: nome.trim(), valor: row[index] ?? '' }))
-      .filter((column) => column.nome);
-    const columns = allColumns
-      .filter((column) => isAllowedAiColumn(column.nome))
+    const columns = headers
+      .flatMap((nome, index) => {
+        const cleanedName = nome.trim();
+        return isAllowedAiColumn(cleanedName)
+          ? [{ nome: cleanedName, valor: row[index] ?? '' }]
+          : [];
+      })
       .map((column) => ({ ...column, valor: removeUrls(column.valor) }));
-    const hasPhoto = allColumns.some((column) =>
-      /(^|[^a-z])(foto|imagem|image|photo)([^a-z]|$)/.test(normalize(column.nome)) && Boolean(column.valor.trim())
-    );
     const exportedQuantity = parseSheetNumber(row[quantityIndex]);
     if (exportedQuantity === null) {
       throw new Error(`A quantidade do código ${codigo} na aba Exportacao não é um número válido.`);
@@ -159,7 +163,6 @@ export async function buscarCandidatas(query: string): Promise<AlmoxCandidatesRe
       variacao: variation,
       quantidadeAtual: quantity,
       situacao,
-      temFoto: hasPhoto,
       duplicado: (codeCounts.get(codigo) ?? 0) > 1,
       colunas: columns,
       pontuacao: score
@@ -188,6 +191,7 @@ export async function buscarCandidatas(query: string): Promise<AlmoxCandidatesRe
     codigoExato: codeExact,
     dataExportacao: exportDate?.toISOString() ?? null,
     avisos: warnings,
-    quantidadeLinhasAjustes: adjustmentRows.length
+    quantidadeLinhasAjustes: adjustmentRows.length,
+    termos: terms
   };
 }
