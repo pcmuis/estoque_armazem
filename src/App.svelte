@@ -10,8 +10,9 @@
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
     deleteItem, deleteStoredImages, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
-    saveEmployee, saveItem, signInAdmin, signInEmployee, signOutUser, uploadLegacyImage, uploadOptimizedImage
+    saveEmployee, saveItem, searchAlmoxarifado, signInAdmin, signInEmployee, signOutUser, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
+  import type { WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
 
   type UserRole = 'admin' | 'employee' | null;
@@ -42,6 +43,10 @@
   let adminSetupUid = $state('');
   let successMessage = $state('');
   let search = $state('');
+  let warehouseSearch = $state<WarehouseSearchResult | null>(null);
+  let warehouseLoading = $state(false);
+  let warehouseError = $state('');
+  let warehouseAbortController: AbortController | null = null;
   let locationFilter = $state('');
   let items = $state<InventoryItem[]>([]);
   let itemCursor = $state<QueryDocumentSnapshot | undefined>();
@@ -141,6 +146,41 @@
   });
 
   $effect(() => {
+    const term = search.trim();
+    if (!user || !userRole || page !== 'overview' || selectedItem || !term) {
+      warehouseSearch = null;
+      warehouseLoading = false;
+      warehouseError = '';
+      return;
+    }
+
+    warehouseSearch = null;
+    warehouseLoading = false;
+    warehouseError = '';
+    const controller = new AbortController();
+    warehouseAbortController?.abort();
+    warehouseAbortController = controller;
+    const timer = setTimeout(async () => {
+      warehouseLoading = true;
+      try {
+        const result = await searchAlmoxarifado(term, controller.signal);
+        if (!controller.signal.aborted) warehouseSearch = result;
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          warehouseError = error instanceof Error ? error.message : 'Não foi possível consultar o almoxarifado.';
+        }
+      } finally {
+        if (!controller.signal.aborted) warehouseLoading = false;
+      }
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      if (warehouseAbortController === controller) warehouseAbortController = null;
+    };
+  });
+
+  $effect(() => {
     if (userRole !== 'admin') return;
     if (page === 'employees') loadEmployeesPage();
     if (page === 'movements') loadMovementPage();
@@ -189,6 +229,29 @@
 
   function normalize(value: string) {
     return value.trim().toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
+
+  function formatWarehouseDate(value: string) {
+    const parts = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(new Date(value));
+    const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value ?? '';
+    return `${part('day')}/${part('month')} ${part('hour')}:${part('minute')}`;
+  }
+
+  function formatWarehouseQuantity(value: number) {
+    return new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(value);
+  }
+
+  function formatWarehouseVariation(value: number) {
+    if (value > 0) return `+${formatWarehouseQuantity(value)}`;
+    if (value < 0) return `−${formatWarehouseQuantity(Math.abs(value))}`;
+    return formatWarehouseQuantity(0);
   }
 
   async function loadAdminData() {
@@ -811,6 +874,7 @@
         <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div><p>{items.length} {items.length === 1 ? 'resultado' : 'resultados'}</p></div>
         <div class="search-box main-search"><Search size={21} /><input bind:value={search} placeholder="Nome, código ou informação adicional" aria-label="Buscar materiais" /><kbd>↵</kbd></div>
         <div class="quick-filter-row"><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Filtrar por estante ou prateleira" /></label><span><span class="dot normal-dot"></span>Disponível <span class="dot low-dot"></span>Baixo <span class="dot empty-dot"></span>Zerado</span></div>
+        {#if search.trim()}<div class="inventory-section-heading"><h2>A5</h2></div>{/if}
         {#if items.length}
           <div class="inventory-grid">{#each items.filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
             <div class="inventory-card-row" class:has-item-actions={userRole === 'employee'}>
@@ -828,6 +892,47 @@
             </div>
           {/each}</div>
         {:else}<div class="empty-stock"><Boxes size={27} /><p>Nenhum material encontrado.</p><span>Confira o código ou tente outro termo.</span></div>{/if}
+        {#if search.trim()}
+          <section class="warehouse-search-section" aria-live="polite">
+            <div class="inventory-section-heading">
+              <h2>Almoxarifado{#if warehouseSearch?.dataExportacao} · exportação de {formatWarehouseDate(warehouseSearch.dataExportacao)}{/if}</h2>
+            </div>
+            {#if warehouseSearch}
+              {#if !warehouseSearch.dataExportacao}
+                <p class="warehouse-warning">A data de exportação está vazia ou inválida; não foi possível calcular lançamentos desde a exportação.</p>
+              {/if}
+              {#each warehouseSearch.avisos.filter((warning) => warehouseSearch?.dataExportacao || !warning.includes('data de exportação')) as warning}
+                <p class="warehouse-warning">{warning}</p>
+              {/each}
+              {#if warehouseSearch.itens.length}
+                <div class="warehouse-results">
+                  {#each warehouseSearch.itens as item}
+                    {@const itemName = item.colunas.find((column) => normalize(column.nome) === 'nome')?.valor || item.codigo}
+                    <article class="warehouse-card">
+                      <div class="warehouse-item-heading">
+                        <div><h3>{itemName}</h3><span>{item.codigo}</span></div>
+                        {#if item.duplicado}<span class="warehouse-duplicate">Código duplicado</span>{/if}
+                      </div>
+                      <strong class="warehouse-quantity" class:warehouse-negative={item.quantidadeAtual < 0}>
+                        {#if item.quantidadeAtual === 0}Zerado{:else}{formatWarehouseQuantity(item.quantidadeAtual)}{/if}
+                      </strong>
+                      {#if item.quantidadeAtual < 0}<p class="warehouse-negative-notice">Negativo: confira a planilha</p>{/if}
+                      <p class="warehouse-calculation">
+                        Exportação de {warehouseSearch.dataExportacao ? formatWarehouseDate(warehouseSearch.dataExportacao) : 'data inválida'}: {formatWarehouseQuantity(item.quantidadeExportada)}
+                        · Lançamentos desde então: {formatWarehouseVariation(item.variacao)}
+                        · Atual: {formatWarehouseQuantity(item.quantidadeAtual)}
+                      </p>
+                    </article>
+                  {/each}
+                </div>
+              {:else if !warehouseLoading && !warehouseError}
+                <p class="warehouse-empty">Nenhum item no almoxarifado</p>
+              {/if}
+            {/if}
+            {#if warehouseLoading}<p class="warehouse-loading">Buscando no almoxarifado...</p>{/if}
+            {#if warehouseError}<p class="warehouse-error" role="alert">Não foi possível consultar o almoxarifado: {warehouseError}</p>{/if}
+          </section>
+        {/if}
         {#if hasMoreItems && !search.trim()}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'CARREGAR MAIS ITENS'} <ChevronDown size={18} /></button>{/if}
       </section>
     {/if}

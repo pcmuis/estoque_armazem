@@ -120,6 +120,42 @@ export async function listItems(search: string, cursor?: QueryDocumentSnapshot) 
   return { items: snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InventoryItem), cursor: snapshot.docs.at(-1) };
 }
 
+export type WarehouseSearchResult = {
+  dataExportacao: string | null;
+  avisos: string[];
+  itens: {
+    codigo: string;
+    quantidadeExportada: number;
+    variacao: number;
+    quantidadeAtual: number;
+    duplicado: boolean;
+    colunas: { nome: string; valor: string }[];
+  }[];
+};
+
+export async function searchAlmoxarifado(search: string, signal: AbortSignal): Promise<WarehouseSearchResult> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar o almoxarifado.');
+
+  let idToken = await currentUser.getIdToken();
+  let response = await fetch(`/api/almox/buscar?q=${encodeURIComponent(search)}`, {
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal
+  });
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await fetch(`/api/almox/buscar?q=${encodeURIComponent(search)}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal
+    });
+  }
+
+  const body = await response.json() as WarehouseSearchResult & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível consultar o almoxarifado.');
+  return body;
+}
+
 export async function loadAllAdminItems() {
   const { db } = getFirebaseServices();
   const snapshot = await getDocs(query(collection(db, 'items'), orderBy('name'), limit(300)));
