@@ -156,6 +156,58 @@ export async function searchAlmoxarifado(search: string, signal: AbortSignal): P
   return body;
 }
 
+type AlmoxAiItemResult = {
+  codigo: string;
+  nome: string;
+  motivo: string;
+  temFoto: boolean;
+  situacao: 'Disponível' | 'Zerado' | 'Negativo';
+  quantidadeAtual: number;
+  item: WarehouseSearchResult['itens'][number];
+};
+
+export type AlmoxAiSearchResult = {
+  mode: 'ai' | 'fallback';
+  fallbackReason?: 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | null;
+  intencao?: 'consultar' | 'retirar' | 'entrada' | 'fora_do_escopo';
+  resposta?: string;
+  notFound?: boolean;
+  precisaFoto?: boolean;
+  quantidadeSugerida?: number | null;
+  permitido?: boolean | null;
+  totalEncontrados?: number;
+  dataExportacao?: string | null;
+  avisos?: string[];
+  results?: AlmoxAiItemResult[];
+};
+
+export async function searchAlmoxarifadoWithAi(query: string, signal: AbortSignal): Promise<AlmoxAiSearchResult> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar o almoxarifado.');
+
+  let idToken = await currentUser.getIdToken();
+  let response = await fetch('/api/ai/buscar', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query }),
+    signal
+  });
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await fetch('/api/ai/buscar', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query }),
+      signal
+    });
+  }
+
+  const body = await response.json() as AlmoxAiSearchResult & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível consultar a busca com IA.');
+  return body;
+}
+
 export type AlmoxMovementInput = {
   codigo: string;
   tipo: 'retirada' | 'entrada';

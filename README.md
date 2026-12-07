@@ -118,23 +118,36 @@ https://docs.google.com/spreadsheets/d/ABC123/edit
                                       SHEET_ID
 ```
 
-### 6. Configurar o Gemini
+## Busca com IA (Gemini)
 
-Esta configuração é necessária apenas para a etapa que usa IA. Ela não é necessária para busca, leitura ou lançamento no almoxarifado.
+A IA interpreta perguntas sobre o almoxarifado, mas não grava lançamentos. Retiradas e entradas continuam exigindo o cartão de confirmação e validação do servidor. A busca normal e o estoque A5 continuam disponíveis quando a IA estiver desligada ou indisponível.
 
-1. Entre no [Google AI Studio](https://aistudio.google.com/).
-2. Escolha ou crie um projeto Google Cloud associado.
-3. Abra a área de criação de chaves em **Get API key**.
-4. Crie uma chave de API ou selecione uma chave já existente.
-5. No Vercel, abra **Settings > Environment Variables**.
-6. Adicione estas três variáveis:
-   - `GEMINI_API_KEY`: conteúdo da chave criada no Google AI Studio;
-   - `AI_MODEL`: identificador do modelo Gemini que o servidor poderá usar;
-   - `AI_DAILY_LIMIT`: número inteiro com o limite diário de requisições à IA.
-7. Mantenha `GEMINI_API_KEY` como segredo do servidor e selecione os ambientes necessários.
-8. Faça um novo deploy após adicionar ou alterar as variáveis.
+### Criar a chave no AI Studio
 
-Não coloque `GEMINI_API_KEY` no frontend, no repositório, no `.env` versionado ou em componentes `VITE_`. O modelo e o limite podem ser configurados apenas no servidor.
+1. Acesse [Google AI Studio](https://aistudio.google.com/) e entre com a conta Google da equipe.
+2. No Playground, escolha ou associe um projeto Google Cloud. Não é necessário criar um app: o Playground serve para testar perguntas; a aplicação chama a Gemini API pelo servidor.
+3. Abra **Get API key** e selecione **Create API key**. Escolha o projeto associado ao ambiente do aplicativo.
+4. Copie a chave uma única vez e guarde-a como segredo. Não a envie por chat, não a coloque no repositório e não a use em código do navegador.
+
+### Modelo e limites
+
+- Configure `AI_MODEL=gemini-3.5-flash-lite` (Model code exato). Este modelo foi testado no AI Studio Playground em 07/12/2026.
+- Na verificação, o AI Studio mostrou 15 RPM, 250.000 TPM e 500 RPD para o projeto. Os limites dependem do projeto/tier e podem mudar; confira **AI Studio > Rate limits** antes de publicar.
+- Configure `AI_DAILY_LIMIT=400`, aproximadamente 80% dos 500 RPD verificados, para reservar margem para testes. Esse é o limite interno do aplicativo, não uma cota fornecida pelo Google.
+- `AI_RPM_LIMIT=4` limita as chamadas ao modelo por minuto por instância (padrão 4). Cada usuário também é limitado a 10 perguntas por minuto.
+- Para desligar a IA sem interromper a busca normal, defina `AI_DAILY_LIMIT=0` no Vercel e faça um novo deploy. A API passa a responder com fallback para busca simples; o A5 e a pesquisa normal continuam funcionando.
+
+### Configurar no Vercel
+
+1. Abra o projeto no Vercel e vá a **Settings > Environment Variables**.
+2. Crie as variáveis abaixo nos ambientes desejados:
+   - `GEMINI_API_KEY`: chave criada no AI Studio;
+   - `AI_MODEL`: `gemini-3.5-flash-lite`;
+   - `AI_DAILY_LIMIT`: limite diário inteiro, por exemplo `400`; use `0` para desligar;
+   - `AI_RPM_LIMIT`: limite global por minuto, por exemplo `4` (opcional; padrão `4`).
+3. Salve e faça um novo deploy para aplicar as variáveis.
+
+Nunca use prefixo `VITE_` para a chave Gemini. O servidor envia ao modelo somente a pergunta e os campos de item/localização permitidos em [docs/almoxarifado.md](./docs/almoxarifado.md); não envia dados de mantenedores, preços, fornecedores, data de exportação nem URLs de fotos.
 
 ## Primeiro acesso administrativo
 
@@ -180,7 +193,7 @@ firebase emulators:start --only auth,firestore
 
 ## Almoxarifado: regras compartilhadas
 
-Este arquivo é a fonte de verdade das regras do almoxarifado. Os prompts das etapas dependem dele. Se uma regra mudar, altere aqui antes de alterar o código.
+[`docs/almoxarifado.md`](./docs/almoxarifado.md) é a fonte de verdade das regras do almoxarifado. O resumo abaixo é mantido para facilitar a consulta; se uma regra mudar, atualize primeiro o documento de regras e depois o código.
 
 ### Escopo
 
@@ -263,4 +276,4 @@ Exemplos:
 ### Variáveis de ambiente
 
 - Etapas 1 e 2: `GOOGLE_SERVICE_ACCOUNT_JSON` e `SHEET_ID`.
-- Etapa 3: `GEMINI_API_KEY`, `AI_MODEL` e `AI_DAILY_LIMIT`.
+- Etapa 3: `GEMINI_API_KEY`, `AI_MODEL`, `AI_DAILY_LIMIT` e `AI_RPM_LIMIT`.

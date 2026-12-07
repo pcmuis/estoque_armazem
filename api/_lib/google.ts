@@ -128,6 +128,44 @@ export async function readGoogleFirestoreDocument(projectId: string, documentPat
   return await response.json() as { fields?: Record<string, { stringValue?: string; booleanValue?: boolean }> };
 }
 
+export async function incrementGoogleFirestoreInteger(
+  projectId: string,
+  documentPath: string,
+  fieldPath: string
+) {
+  const accessToken = await getGoogleAccessToken();
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents:commit`;
+  const document = `projects/${projectId}/databases/(default)/documents/${documentPath}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      writes: [{
+        transform: {
+          document,
+          fieldTransforms: [{ fieldPath, increment: { integerValue: '1' } }]
+        }
+      }]
+    })
+  });
+  if (!response.ok) {
+    throw new Error(`Não foi possível atualizar a cota diária no Firestore (HTTP ${response.status}).`);
+  }
+
+  const body = await response.json() as {
+    writeResults?: { transformResults?: { integerValue?: string }[] }[];
+  };
+  const value = body.writeResults?.[0]?.transformResults?.[0]?.integerValue;
+  const count = Number(value);
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new Error('O Firestore não devolveu a nova cota diária em formato válido.');
+  }
+  return count;
+}
+
 export async function appendGoogleSheetRow(tab: 'Ajustes', range: string, values: (string | number)[]) {
   const sheetId = process.env.SHEET_ID;
   if (!sheetId) throw new Error('SHEET_ID não está configurado no Vercel.');
