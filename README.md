@@ -63,7 +63,7 @@ Preencha a aba assim. A linha 2 fica vazia:
 | Linha 3 | Cabeçalhos da exportação, incluindo `Codigo` (ou `Código`) e `Quantidade` (ou `Qtd`) |
 | Linha 4 em diante | Uma peça por linha, com o código e a quantidade correspondente |
 
-As outras colunas da exportação podem permanecer. Depois da configuração inicial, a equipe atualiza esta aba diariamente com a nova exportação; o site não altera o arquivo original da empresa.
+`Codigo` e `Quantidade` são obrigatórios. Mantenha também a coluna `Nome` da exportação, se existir: ela permite mostrar o nome do produto nos resultados; sem ela, o site mostra o código. As outras colunas da exportação podem permanecer. Depois da configuração inicial, a equipe atualiza esta aba diariamente com a nova exportação; o site não altera o arquivo original da empresa.
 
 #### Aba `Ajustes`: histórico automático do site
 
