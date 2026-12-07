@@ -99,8 +99,10 @@ Depois, abra **Dados > Proteger intervalos** e proteja a aba `Ajustes` contra al
 2. Abra **Settings > Environment Variables**.
 3. Adicione `GOOGLE_SERVICE_ACCOUNT_JSON`:
    - o nome exato é `GOOGLE_SERVICE_ACCOUNT_JSON`;
-   - o valor é o conteúdo inteiro do arquivo JSON baixado;
-   - mantenha as quebras de linha do campo `private_key`.
+   - cole o conteúdo inteiro do arquivo JSON baixado, começando com `{` e terminando com `}`;
+   - não cole apenas o valor de `private_key`, não remova `{` ou `}` e não adicione aspas em volta de todo o conteúdo;
+   - mantenha as quebras de linha do campo `private_key` exatamente como estão no arquivo;
+   - no Vercel, cole o JSON em uma única variável; não crie uma variável separada para cada campo.
 4. Adicione `SHEET_ID`:
    - o nome exato é `SHEET_ID`;
    - copie apenas a parte da URL entre `/d/` e `/edit`;
