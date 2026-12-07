@@ -46,17 +46,51 @@ As integrações abaixo usam uma conta de serviço do Google. Essa conta fica re
 
 ### 1. Preparar a planilha
 
-1. Crie uma planilha no Google Sheets.
-2. Renomeie ou crie exatamente estas três abas:
-   - `Exportacao`;
-   - `Ajustes`;
-   - `Sinonimos`.
-3. Na aba `Exportacao`, coloque "Exportado em" em A1 e a data/hora em B1. Use cabeçalhos na linha 3 e os dados a partir da linha 4. As colunas obrigatórias são `Codigo` (ou `Código`) e `Quantidade` (ou `Qtd`). Os demais nomes de coluna são preservados pela busca.
-4. Na aba `Ajustes`, use a linha 1 como cabeçalho, nesta ordem: `Data do fato`, `Registrado em`, `Codigo`, `Tipo`, `Variacao`, `Motivo`, `Feito por` e `Chave da operacao`.
-5. Na aba `Sinonimos`, use `Digitado` em A1 e `Use este termo` em B1. O restante é preenchido no formato: termo digitado na coluna A e termo usado na busca na coluna B.
-6. Consulte [as regras compartilhadas](#almoxarifado-regras-compartilhadas) para os formatos de data, quantidade e rotina diária.
+Crie uma planilha e deixe as três abas abaixo com estes nomes exatos, sem acentos:
 
-Não apague nem reordene linhas da aba `Ajustes`. O sistema adiciona lançamentos no final dela.
+1. `Exportacao`
+2. `Ajustes`
+3. `Sinonimos`
+
+#### Aba `Exportacao`: saldo importado da empresa
+
+Preencha a aba assim. A linha 2 fica vazia:
+
+| Célula/linha | O que colocar |
+|---|---|
+| A1 | `Exportado em` |
+| B1 | Data e hora em que a exportação foi gerada, por exemplo `07/12/2026 08:00` |
+| Linha 3 | Cabeçalhos da exportação, incluindo `Codigo` (ou `Código`) e `Quantidade` (ou `Qtd`) |
+| Linha 4 em diante | Uma peça por linha, com o código e a quantidade correspondente |
+
+As outras colunas da exportação podem permanecer. Depois da configuração inicial, a equipe atualiza esta aba diariamente com a nova exportação; o site não altera o arquivo original da empresa.
+
+#### Aba `Ajustes`: histórico automático do site
+
+Na linha 1, escreva um cabeçalho em cada coluna:
+
+| Coluna | Cabeçalho |
+|---|---|
+| A | `Data do fato` |
+| B | `Registrado em` |
+| C | `Codigo` |
+| D | `Tipo` |
+| E | `Variacao` |
+| F | `Motivo` |
+| G | `Feito por` |
+| H | `Chave da operacao` |
+
+Não preencha as linhas abaixo dos cabeçalhos: o site acrescenta cada entrada ou retirada no final da aba. Nunca edite, apague nem reordene essas linhas.
+
+#### Aba `Sinonimos`: nomes alternativos para a busca
+
+Na linha 1, coloque `Digitado` na coluna A e `Use este termo` na coluna B. A partir da linha 2, adicione os pares que a equipe precisar. Por exemplo:
+
+| Digitado | Use este termo |
+|---|---|
+| `2cv` | `2 CV` |
+
+Consulte [as regras compartilhadas](#almoxarifado-regras-compartilhadas) para detalhes sobre datas, quantidades e a atualização diária da exportação.
 
 ### 2. Ativar a API do Google Sheets
 
@@ -135,7 +169,6 @@ A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas
 - Na verificação, o AI Studio mostrou 15 RPM, 250.000 TPM e 500 RPD para o projeto. Os limites dependem do projeto/tier e podem mudar; confira **AI Studio > Rate limits** antes de publicar.
 - Configure `AI_DAILY_LIMIT=400`, aproximadamente 80% dos 500 RPD verificados, para reservar margem para testes. Esse é o limite interno do aplicativo, não uma cota fornecida pelo Google.
 - `AI_RPM_LIMIT=4` limita as chamadas ao modelo por minuto por instância (padrão 4). Cada usuário também é limitado a 10 perguntas por minuto.
-- `AI_FOTOS_ATIVAS=false` mantém a leitura de fotos do site desligada por padrão. Para habilitá-la, configure `true`; são baixadas somente imagens WebP do host definido em `R2_PUBLIC_BASE_URL`, e leituras confiáveis são armazenadas no cache privado `fotoLeituras`. A coluna Foto da planilha nunca é lida pela IA.
 - Para desligar a IA sem interromper a busca normal, defina `AI_DAILY_LIMIT=0` no Vercel e faça um novo deploy. A API passa a responder com fallback para busca simples; o A5 e a pesquisa normal continuam funcionando.
 
 ### Configurar no Vercel
@@ -146,10 +179,17 @@ A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas
    - `AI_MODEL`: `gemini-3.5-flash-lite`;
    - `AI_DAILY_LIMIT`: limite diário inteiro, por exemplo `400`; use `0` para desligar;
    - `AI_RPM_LIMIT`: limite global por minuto, por exemplo `4` (opcional; padrão `4`).
-   - `AI_FOTOS_ATIVAS`: `false` (padrão recomendado) ou `true` para habilitar leitura opcional de fotos WebP de produtos do site.
+   - `AI_FOTOS_ATIVAS`: escolha `false` ou `true` (digite apenas a palavra, sem aspas).
 3. Salve e faça um novo deploy para aplicar as variáveis.
 
 Nunca use prefixo `VITE_` para a chave Gemini. A equipe aprovou o envio limitado dos campos descritos em [docs/almoxarifado.md](./docs/almoxarifado.md) ao Google Gemini API. Nomes de mantenedores, matrículas, e-mails, preços, fornecedores, datas de exportação e URLs não são enviados. Fotos do site só são enviadas com `AI_FOTOS_ATIVAS=true`; a coluna Foto da planilha não é usada.
+
+**O que escolher em `AI_FOTOS_ATIVAS`:**
+
+- `false` (recomendado): a busca com IA continua funcionando com texto, mas nenhuma imagem é baixada ou enviada ao Google.
+- `true`: permite que o servidor leia fotos WebP dos produtos cadastrados no **Site** e as envie ao Gemini quando a resposta depender de uma especificação visível na imagem. Isso envia a imagem ao Google; use esta opção somente com a aprovação da equipe e com `R2_PUBLIC_BASE_URL` configurada.
+
+Essa opção não lê nem envia a coluna `Foto` da aba `Exportacao`. Se você não precisa consultar especificações que aparecem nas fotos, mantenha `false`.
 
 ## Primeiro acesso administrativo
 
