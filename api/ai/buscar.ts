@@ -37,7 +37,7 @@ type CachedModelResult = {
   readings: ModelPhotoReading[];
   expiresAt: number;
 };
-type FallbackReason = 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | 'disabled';
+type FallbackReason = 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | 'provider_busy' | 'disabled';
 type PhotoToRead = {
   candidate: SiteCandidate;
   photo: PhotoReference;
@@ -98,7 +98,11 @@ const photoResponseSchema = {
 };
 
 function fallback(response: VercelResponseLike, fallbackReason: FallbackReason) {
-  return response.status(200).json({ mode: 'fallback', fallbackReason });
+  return response.status(200).json({
+    mode: 'fallback',
+    fallbackReason,
+    ...(fallbackReason === 'provider_busy' ? { message: 'IA ocupada agora. Resultado da busca simples.' } : {})
+  });
 }
 
 function dailyDateInPacific() {
@@ -168,7 +172,7 @@ function releaseUserModelSlot(uid: string, reservationTime: number) {
   userModelRequestTimes.set(uid, recent);
 }
 
-async function consumeModelCall(projectId: string, dailyLimit: number, rpmLimit: number, uid: string) {
+export async function consumeModelCall(projectId: string, dailyLimit: number, rpmLimit: number, uid: string) {
   const reservation = reserveModelSlot(rpmLimit);
   if (!reservation) return 'rate_limit' as const;
   const userReservation = reserveUserModelSlot(uid);
@@ -418,13 +422,18 @@ function formatResponse(
   };
 }
 
-async function callGemini(body: Record<string, unknown>) {
+export async function callGemini(
+  body: Record<string, unknown>,
+  operation: 'pergunta' | 'foto' | 'cadastro' = 'pergunta'
+) {
   const apiKey = process.env.GEMINI_API_KEY;
   const model = process.env.AI_MODEL;
   if (!apiKey || !model) throw new Error('GEMINI_API_KEY e AI_MODEL precisam estar configuradas no Vercel.');
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8_000);
+  const startedAt = Date.now();
+  let outcome = 'failed';
+  const timeout = setTimeout(() => controller.abort(), 20_000);
   try {
     const modelName = model.replace(/^models\//, '');
     const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`, {
@@ -436,6 +445,7 @@ async function callGemini(body: Record<string, unknown>) {
     if (!response.ok) {
       const error = new Error(`Gemini respondeu HTTP ${response.status}.`);
       Object.assign(error, { status: response.status });
+      outcome = `http_${response.status}`;
       throw error;
     }
     const result = await response.json() as {
@@ -445,9 +455,11 @@ async function callGemini(body: Record<string, unknown>) {
     if (!text) throw new Error('Gemini não devolveu uma resposta JSON.');
     const parsed = JSON.parse(text) as unknown;
     await recordGeminiOutcome(true, null);
+    outcome = 'success';
     return parsed;
   } catch (error) {
     if (controller.signal.aborted) {
+      outcome = 'timeout';
       const timeoutError = new Error('Tempo limite do Gemini excedido.');
       Object.assign(timeoutError, { timeout: true });
       await recordGeminiOutcome(false, 'tempo limite do Gemini excedido');
@@ -456,6 +468,7 @@ async function callGemini(body: Record<string, unknown>) {
     const statusCode = error && typeof error === 'object' && 'status' in error
       ? Number(error.status)
       : null;
+    if (statusCode !== null) outcome = `http_${statusCode}`;
     const reason = statusCode === 401 || statusCode === 403
       ? 'chave inválida ou sem acesso'
       : statusCode === 404
@@ -467,7 +480,46 @@ async function callGemini(body: Record<string, unknown>) {
     throw error;
   } finally {
     clearTimeout(timeout);
+    console.info('Gemini call completed:', {
+      operation,
+      durationMs: Date.now() - startedAt,
+      result: outcome
+    });
   }
+}
+
+function isRetryableGeminiFailure(error: unknown) {
+  if (!error || typeof error !== 'object') return false;
+  return 'timeout' in error || ('status' in error && Number(error.status) === 503);
+}
+
+async function callGeminiWithRetry(
+  body: Record<string, unknown>,
+  operation: 'pergunta' | 'foto',
+  projectId: string,
+  dailyLimit: number,
+  rpmLimit: number,
+  uid: string
+): Promise<{ result: unknown; fallbackReason: null } | { result: null; fallbackReason: FallbackReason }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const limitReason = await consumeModelCall(projectId, dailyLimit, rpmLimit, uid);
+    if (limitReason) return { result: null, fallbackReason: limitReason };
+    try {
+      return { result: await callGemini(body, operation), fallbackReason: null };
+    } catch (error) {
+      if (attempt === 0 && isRetryableGeminiFailure(error)) continue;
+      if (attempt === 1) {
+        return { result: null, fallbackReason: 'provider_busy' };
+      }
+      if (error && typeof error === 'object' && 'status' in error && Number(error.status) === 429) {
+        return { result: null, fallbackReason: 'rate_limit' };
+      }
+      const isTimeout = Boolean(error && typeof error === 'object' && 'timeout' in error);
+      return { result: null, fallbackReason: isTimeout ? 'timeout' : 'provider_error' };
+    }
+  }
+  return { result: null, fallbackReason: 'provider_busy' };
 }
 
 async function recordGeminiOutcome(ok: boolean, motivo: string | null) {
@@ -507,6 +559,7 @@ function firstCallBody(query: string, almox: AlmoxCandidate[], site: SiteCandida
     generationConfig: {
       responseMimeType: 'application/json',
       responseSchema: modelResponseSchema,
+      thinkingConfig: { thinkingLevel: 'minimal' },
       temperature: 0.1
     }
   };
@@ -548,6 +601,7 @@ function secondCallBody(query: string, result: ModelResult, lookup: Map<string, 
     generationConfig: {
       responseMimeType: 'application/json',
       responseSchema: photoResponseSchema,
+      thinkingConfig: { thinkingLevel: 'minimal' },
       temperature: 0.1
     }
   };
@@ -612,14 +666,18 @@ async function readSelectedPhotos(
   const toRead = downloaded.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   if (!toRead.length) return { result, readings: [] as ModelPhotoReading[], avisos };
 
-  const limitReason = await consumeModelCall(projectId, dailyLimit, rpmLimit, uid);
-  if (limitReason) {
-    avisos.push('Não foi possível conferir a foto agora');
-    return { result, readings: [] as ModelPhotoReading[], avisos };
-  }
-
   try {
-    const raw = await callGemini(secondCallBody(query, result, lookup, toRead));
+    const call = await callGeminiWithRetry(
+      secondCallBody(query, result, lookup, toRead), 'foto', projectId, dailyLimit, rpmLimit, uid
+    );
+    if (call.fallbackReason) {
+      if (call.fallbackReason === 'provider_busy') {
+        return { result, readings: [] as ModelPhotoReading[], avisos, fallbackReason: 'provider_busy' as const };
+      }
+      avisos.push('Não foi possível conferir a foto agora');
+      return { result, readings: [] as ModelPhotoReading[], avisos };
+    }
+    const raw = call.result;
     const parsedSecondResult = normalizeModelResult(raw, lookup, new Set(result.itens.map(candidateKey)));
     const readings = normalizePhotoReadings(raw, toRead);
     if (!parsedSecondResult || !readings) throw new Error('A resposta de leitura de fotos tem um formato inválido.');
@@ -675,7 +733,7 @@ export default async function handler(request: VercelRequestLike, response: Verc
     const rateLimitReason = checkUserRateLimit(uid);
     if (rateLimitReason) return fallback(response, rateLimitReason);
 
-    const rpmLimit = integerEnvironment('AI_RPM_LIMIT', 4);
+    const rpmLimit = integerEnvironment('AI_RPM_LIMIT', 7);
     const dailyLimit = integerEnvironment('AI_DAILY_LIMIT', 0);
     if (dailyLimit === 0) return fallback(response, 'disabled');
 
@@ -760,18 +818,17 @@ export default async function handler(request: VercelRequestLike, response: Verc
       });
     }
 
-    const firstCallReason = await consumeModelCall(projectId, dailyLimit, rpmLimit, uid);
-    if (firstCallReason) return fallback(response, firstCallReason);
-
     const lookup = candidateLookup(almoxCandidates, siteCandidates);
-    let rawModelResult: unknown;
-    try {
-      rawModelResult = await callGemini(firstCallBody(query, almoxCandidates, siteCandidates));
-    } catch (error) {
-      console.error('Gemini stock search failed:', error);
-      const isTimeout = Boolean(error && typeof error === 'object' && 'timeout' in error);
-      return fallback(response, isTimeout ? 'timeout' : 'provider_error');
-    }
+    const call = await callGeminiWithRetry(
+      firstCallBody(query, almoxCandidates, siteCandidates),
+      'pergunta',
+      projectId,
+      dailyLimit,
+      rpmLimit,
+      uid
+    );
+    if (call.fallbackReason) return fallback(response, call.fallbackReason);
+    const rawModelResult = call.result;
 
     let modelResult = normalizeModelResult(rawModelResult, lookup);
     if (!modelResult) {
@@ -782,6 +839,9 @@ export default async function handler(request: VercelRequestLike, response: Verc
     let readings: ModelPhotoReading[] = [];
     if (modelResult.intencao !== 'fora_do_escopo' && modelResult.precisaFoto && photosEnabled) {
       const photoResult = await readSelectedPhotos(query, modelResult, lookup, projectId, dailyLimit, rpmLimit, uid);
+      if ('fallbackReason' in photoResult && photoResult.fallbackReason === 'provider_busy') {
+        return fallback(response, 'provider_busy');
+      }
       modelResult = photoResult.result;
       readings = photoResult.readings;
       warnings.push(...photoResult.avisos);

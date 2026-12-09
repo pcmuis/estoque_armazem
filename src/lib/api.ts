@@ -4,9 +4,11 @@ import {
 } from 'firebase/auth';
 import {
   collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction,
-  serverTimestamp, startAfter, Timestamp, where, type QueryConstraint, type QueryDocumentSnapshot
+  serverTimestamp, startAfter, Timestamp, updateDoc, where, type QueryConstraint, type QueryDocumentSnapshot
 } from 'firebase/firestore';
 import { getEmployeeAccountAuth, getFirebaseServices } from './firebase';
+import { createTimedCache } from './item-cache';
+import { getItemSearchText } from './item-search';
 import type { Employee, InventoryItem, StockMovement } from './types';
 
 const employeeEmailDomain = '@staff.estoquearmazem.invalid';
@@ -44,6 +46,39 @@ function makeSearchTokens(values: string[]) {
     for (let length = 2; length <= Math.min(word.length, 20); length++) tokens.add(word.slice(0, length));
   }
   return [...tokens].slice(0, 300);
+}
+
+const itemCacheTtl = 2 * 60_000;
+const activeItemsCache = createTimedCache<InventoryItem[]>(itemCacheTtl);
+const adminItemsCache = createTimedCache<InventoryItem[]>(itemCacheTtl);
+
+function invalidateItemCaches() {
+  activeItemsCache.invalidate();
+  adminItemsCache.invalidate();
+}
+
+async function loadItemPages(activeOnly: boolean) {
+  const { db } = getFirebaseServices();
+  const reference = collection(db, 'items');
+  const items: InventoryItem[] = [];
+  let cursor: QueryDocumentSnapshot | undefined;
+  while (true) {
+    const snapshot = await getDocs(query(
+      reference,
+      ...(activeOnly ? [where('active', '==', true)] : []),
+      orderBy('name'),
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(300)
+    ));
+    items.push(...snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InventoryItem));
+    if (snapshot.docs.length < 300) return items;
+    cursor = snapshot.docs.at(-1);
+  }
+}
+
+async function getCachedItemPages(activeOnly: boolean) {
+  const cache = activeOnly ? activeItemsCache : adminItemsCache;
+  return cache.get(() => loadItemPages(activeOnly));
 }
 
 function validQuantity(value: number) {
@@ -107,17 +142,9 @@ export async function loadAccessProfile(user: User) {
 }
 
 export async function listItems(search: string, cursor?: QueryDocumentSnapshot) {
-  const { db } = getFirebaseServices();
-  const reference = collection(db, 'items');
-  const normalized = normalize(search);
-  if (normalized) {
-    const prefix = normalized.split(/\s+/)[0].slice(0, 20);
-    if (prefix.length < 2) return { items: [] as InventoryItem[], cursor: undefined };
-    const snapshot = await getDocs(query(reference, where('active', '==', true), where('searchTokens', 'array-contains', prefix), limit(40)));
-    return { items: snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InventoryItem), cursor: undefined };
-  }
-  const snapshot = await getDocs(query(reference, where('active', '==', true), orderBy('name'), ...(cursor ? [startAfter(cursor)] : []), limit(40)));
-  return { items: snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InventoryItem), cursor: snapshot.docs.at(-1) };
+  void search;
+  void cursor;
+  return { items: await getCachedItemPages(true), cursor: undefined };
 }
 
 export async function loadActiveItem(itemId: string): Promise<InventoryItem | null> {
@@ -204,7 +231,8 @@ type SiteAiItemResult = {
 
 export type AlmoxAiSearchResult = {
   mode: 'ai' | 'fallback';
-  fallbackReason?: 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | 'disabled' | null;
+  fallbackReason?: 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | 'provider_busy' | 'disabled' | null;
+  message?: string;
   intencao?: 'consultar' | 'retirar' | 'entrada' | 'fora_do_escopo';
   resposta?: string;
   notFound?: boolean;
@@ -249,6 +277,72 @@ export type GeminiStatus = {
   ultimoResultado?: { quando: string; ok: boolean; motivo: string | null } | null;
   verificadoEm?: string;
 };
+
+export type AiCadastroStatus = { ativo: boolean };
+export type AiCadastroSuggestion = {
+  rotulo: string;
+  valor: string;
+  evidencia: string | null;
+  confianca: number;
+};
+export type AiCadastroResult = {
+  mode: 'ai' | 'fallback';
+  fallbackReason?: 'disabled' | 'quota' | 'rate_limit' | 'provider_busy' | 'provider_error' | null;
+  message?: string;
+  campos?: AiCadastroSuggestion[];
+  descricao?: string | null;
+  avisos?: string[];
+  error?: string;
+};
+
+async function authenticatedAiCadastroRequest(
+  method: 'GET' | 'POST',
+  body?: Record<string, unknown>
+) {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para usar a IA.');
+  let idToken = await currentUser.getIdToken();
+  const request = () => fetch('/api/ai/cadastro/status', {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${idToken}` }
+  });
+  if (method === 'GET') {
+    let response = await request();
+    if (response.status === 401) {
+      idToken = await currentUser.getIdToken(true);
+      response = await request();
+    }
+    const result = await response.json() as AiCadastroStatus & { error?: string };
+    if (!response.ok) throw new Error(result.error || 'Não foi possível consultar a disponibilidade da IA.');
+    return result;
+  }
+  const postRequest = () => fetch('/api/ai/cadastro', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  let response = await postRequest();
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await postRequest();
+  }
+  const result = await response.json() as AiCadastroResult;
+  if (!response.ok) throw new Error(result.error || 'Não foi possível ler a imagem.');
+  return result;
+}
+
+export async function getAiCadastroStatus() {
+  return authenticatedAiCadastroRequest('GET') as Promise<AiCadastroStatus>;
+}
+
+export async function completeItemWithAi(input: {
+  imageBase64: string;
+  name: string;
+  category: string;
+}) {
+  return authenticatedAiCadastroRequest('POST', input) as Promise<AiCadastroResult>;
+}
 
 async function authenticatedGeminiStatusRequest(path: string, method: 'GET' | 'POST', signal?: AbortSignal) {
   const { auth } = getFirebaseServices();
@@ -384,9 +478,32 @@ export async function recordAlmoxMovement(input: AlmoxMovementInput): Promise<Al
 }
 
 export async function loadAllAdminItems() {
-  const { db } = getFirebaseServices();
-  const snapshot = await getDocs(query(collection(db, 'items'), orderBy('name'), limit(300)));
-  return snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InventoryItem);
+  return getCachedItemPages(false);
+}
+
+export async function reindexMissingSearchText(
+  onProgress: (completed: number, total: number) => void = () => {}
+) {
+  const { auth, db } = getFirebaseServices();
+  const user = auth.currentUser;
+  if (!user || (await loadAccessProfile(user)).role !== 'admin') {
+    throw new Error('Somente administradores podem reindexar a busca.');
+  }
+  invalidateItemCaches();
+  try {
+    const missing = (await loadAllAdminItems()).filter((item) => !item.searchText);
+    onProgress(0, missing.length);
+    for (let offset = 0; offset < missing.length; offset += 400) {
+      const batch = missing.slice(offset, offset + 400);
+      await Promise.all(batch.map((item) => updateDoc(doc(db, 'items', item.id), {
+        searchText: getItemSearchText(item)
+      })));
+      onProgress(Math.min(offset + batch.length, missing.length), missing.length);
+    }
+    return { updated: missing.length };
+  } finally {
+    invalidateItemCaches();
+  }
 }
 
 export async function loadEmployees() {
@@ -498,6 +615,7 @@ export async function recordMovement(input: { itemId: string; movementType: 'ent
     transaction.set(movementRef, movement);
     return after;
   });
+  invalidateItemCaches();
   return { data: { quantityAfter } };
 }
 
@@ -552,6 +670,17 @@ export async function saveItem(input: Record<string, unknown>) {
       imageUrls.reduce((total, image) => total + (image.startsWith('data:image/') ? image.length : 0), 0) > 450 * 1024) {
     throw new Error('Cada item pode ter até 6 imagens, respeitando o limite total de armazenamento.');
   }
+  const description = String(input.description ?? '').slice(0, 2000);
+  const category = String(input.category ?? '').slice(0, 80);
+  const unit = String(input.unit ?? 'UN').slice(0, 20);
+  const rackNumber = String(input.rackNumber ?? '').slice(0, 20);
+  const shelfNumber = String(input.shelfNumber ?? '').slice(0, 20);
+  const locationNote = String(input.locationNote ?? '').slice(0, 100);
+  const normalizedCustomFields = customFields.map((field: { id?: string; label: string; value: string }) => ({
+    id: typeof field.id === 'string' ? field.id : crypto.randomUUID(),
+    label: field.label.trim(),
+    value: field.value.trim()
+  }));
   const itemId = typeof input.itemId === 'string' && input.itemId ? input.itemId : crypto.randomUUID();
   const itemRef = doc(db, 'items', itemId);
   const creationEventRef = doc(db, 'stockMovements', `item_created_${itemId}`);
@@ -609,17 +738,21 @@ export async function saveItem(input: Record<string, unknown>) {
       : undefined;
     if (allocatedNumber !== undefined) transaction.update(sequenceRef, { lastNumber: allocatedNumber });
     const payload = {
-      name, code, description: String(input.description ?? '').slice(0, 2000), category: String(input.category ?? '').slice(0, 80),
+      name, code, description, category,
       itemType: ['piece', 'component', 'tool', 'machine'].includes(String(input.itemType)) ? input.itemType : 'piece',
-      trackingMode: input.trackingMode === 'asset' ? 'asset' : 'quantity', unit: String(input.unit ?? 'UN').slice(0, 20),
+      trackingMode: input.trackingMode === 'asset' ? 'asset' : 'quantity', unit,
       quantity, minimumStock, stockStatus: quantity <= 0 ? 'empty' : quantity <= minimumStock ? 'low' : 'normal',
-      rackNumber: String(input.rackNumber ?? '').slice(0, 20), shelfNumber: String(input.shelfNumber ?? '').slice(0, 20),
-      locationNote: String(input.locationNote ?? '').slice(0, 100), imageUrl: '',
-      imageUrls, imageObjectKeys, imageObjectKey: '', customFields: customFields.map((field: { id?: string; label: string; value: string }) => ({
-        id: typeof field.id === 'string' ? field.id : crypto.randomUUID(), label: field.label.trim(), value: field.value.trim()
-      })),
+      rackNumber, shelfNumber, locationNote, imageUrl: '',
+      imageUrls, imageObjectKeys, imageObjectKey: '', customFields: normalizedCustomFields,
       active: input.active !== false,
-      searchTokens: makeSearchTokens([name, code, String(input.description ?? ''), String(input.category ?? ''), String(input.rackNumber ?? ''), String(input.shelfNumber ?? ''), String(input.locationNote ?? ''), ...customFields.flatMap((field: { label: string; value: string }) => [field.label, field.value])]),
+      searchText: getItemSearchText({
+        name, code, description, category, unit, rackNumber, shelfNumber, locationNote,
+        customFields: normalizedCustomFields
+      }),
+      searchTokens: makeSearchTokens([
+        name, code, description, category, unit, rackNumber, shelfNumber, locationNote,
+        ...normalizedCustomFields.flatMap((field) => [field.label, field.value])
+      ]),
       codeKey: codeRef.id,
       updatedAt: serverTimestamp()
     };
@@ -662,6 +795,7 @@ export async function saveItem(input: Record<string, unknown>) {
     if (oldCodeSnapshot?.exists() && oldCodeRef && oldCodeSnapshot.get('itemId') === itemId &&
         !isGeneratedItemCode(String(itemSnapshot.get('code')))) transaction.delete(oldCodeRef);
   });
+  invalidateItemCaches();
   return { data: { itemId } };
 }
 
@@ -917,6 +1051,7 @@ export async function deleteItem(itemId: string) {
         !isGeneratedItemCode(String(currentItem.get('code')))) transaction.delete(codeRef);
     transaction.delete(itemRef);
   });
+  invalidateItemCaches();
   try {
     await deleteStoredImages(objectKeysToDelete);
   } catch (error) {

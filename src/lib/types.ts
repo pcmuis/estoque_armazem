@@ -19,6 +19,7 @@ export type InventoryItem = {
   imageObjectKeys?: string[];
   imageObjectKey: string;
   customFields: CustomField[];
+  searchText?: string;
   searchTokens: string[];
   active: boolean;
   createdAt?: unknown;

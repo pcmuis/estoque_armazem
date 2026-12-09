@@ -166,7 +166,7 @@ A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas
 ### Modelo e limites
 
 - Use `AI_MODEL=gemini-3.5-flash-lite`. Confira os limites atuais em **AI Studio > Rate limits**; eles dependem do projeto e podem mudar.
-- `AI_DAILY_LIMIT=0` mantém o modelo desligado. Cada usuário também tem limite de 10 perguntas por minuto; `AI_RPM_LIMIT=4` limita chamadas por instância.
+- `AI_DAILY_LIMIT=0` mantém o modelo desligado. Cada usuário também tem limite de 10 perguntas por minuto; `AI_RPM_LIMIT=7` limita chamadas por instância.
 - Para desligar a IA sem interromper a busca normal, defina `AI_DAILY_LIMIT=0` no Vercel e faça um novo deploy. A API passa a responder com fallback para busca simples; o A5 e a pesquisa normal continuam funcionando.
 
 ### Configurar no Vercel
@@ -183,8 +183,9 @@ A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas
 | `GEMINI_API_KEY` | Chave criada no AI Studio; somente no Vercel |
 | `AI_MODEL` | `gemini-3.5-flash-lite` |
 | `AI_DAILY_LIMIT` | Limite diário aprovado; `0` desliga a IA |
-| `AI_RPM_LIMIT` | `4` |
+| `AI_RPM_LIMIT` | `7` |
 | `AI_FOTOS_ATIVAS` | `true` (padrão ligado) |
+| `AI_CADASTRO_ATIVO` | `false` por padrão; defina `true` para habilitar sugestões de cadastro por imagem |
 
 3. Salve e faça um novo deploy para aplicar as variáveis.
 
@@ -196,6 +197,8 @@ Nunca use prefixo `VITE_` para a chave Gemini. O uso do Gemini para pesquisa tex
 - `false`: a busca com IA continua funcionando com texto, mas nenhuma imagem é baixada ou enviada ao Google.
 
 Essa opção não lê nem envia a coluna `Foto` da aba `Exportacao`. Se você não precisa consultar especificações que aparecem nas fotos, defina `AI_FOTOS_ATIVAS=false`.
+
+O botão **Completar com IA** aparece no formulário de item quando há uma ou mais imagens e `AI_CADASTRO_ATIVO=true`, com `AI_DAILY_LIMIT` positivo. A pessoa escolhe uma imagem; o navegador cria uma cópia WebP reduzida (lado maior de até 1600 px, qualidade inicial 0,8 e tamanho máximo de 800 KiB) para a chamada. Essa cópia não é enviada à galeria nem armazenada. As sugestões só alteram o formulário após **Aplicar selecionados** e só são gravadas quando o item é salvo. A extração usa o nível mínimo de raciocínio documentado (`thinkingLevel: minimal`) para `gemini-3.5-flash-lite` ([documentação](https://ai.google.dev/gemini-api/docs/thinking)).
 
 ## Primeiro acesso administrativo
 
@@ -218,6 +221,10 @@ Mantenedores podem consultar itens ativos, cadastrar materiais, editar os dados 
 
 Cada item aceita até seis imagens, comprimidas no navegador (até 250 KiB por imagem) e enviadas ao R2 pelas funções de servidor do Vercel. Envios com falha temporária são repetidos com a mesma chave para não criar arquivos duplicados. O Firestore guarda apenas a URL pública e a chave do objeto para possibilitar a remoção. Imagens antigas em formato base64 são migradas automaticamente para o R2 quando o item é salvo novamente.
 
+## Busca do catálogo
+
+O catálogo mantém um campo `searchText` normalizado, com nome, código, descrição, categoria, unidade, localização e rótulos/valores dos campos personalizados. A busca local exige que todas as palavras estejam presentes, prioriza o código exato e mostra 40 resultados por vez. Os itens ativos são carregados do Firestore em páginas de 300 e mantidos em memória por dois minutos, sem uma leitura a cada tecla. O painel administrativo carrega também os inativos e não fica limitado aos primeiros 300; use **Reindexar busca** para preencher `searchText` em itens antigos.
+
 ## Executar
 
 ```sh
@@ -230,6 +237,7 @@ Scripts disponíveis:
 ```sh
 npm run build   # gera a versão de produção
 npm run check   # valida Svelte e TypeScript
+npm test        # testes locais da normalização, filtragem e cache da busca
 npm run preview # serve localmente o build de produção
 ```
 

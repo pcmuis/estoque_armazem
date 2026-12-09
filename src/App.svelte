@@ -1,19 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { QueryDocumentSnapshot } from 'firebase/firestore';
   import {
     ArrowDownLeft, ArrowLeft, ArrowRight, Boxes, Check, ChevronDown, CircleAlert, ClipboardList,
     LockKeyhole, LogOut, Minus, PackagePlus, Plus, Search, Settings2, ShieldCheck, Trash2, Upload,
     UserRound, Users, Warehouse, Wrench, X
   } from '@lucide/svelte';
   import { onAuthStateChanged, type User } from 'firebase/auth';
-  import type { QueryDocumentSnapshot } from 'firebase/firestore';
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
-    deleteItem, deleteStoredImages, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
+    completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText,
     diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
-  import { AlmoxApiError, type AlmoxAiSearchResult, type GeminiStatus, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
+  import { AlmoxApiError, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
+  import { filterInventoryItems } from './lib/item-search';
 
   type UserRole = 'admin' | 'employee' | null;
   type Page = 'overview' | 'items' | 'employees' | 'movements';
@@ -25,6 +26,7 @@
     chave: string;
   };
   type ItemDraft = Omit<InventoryItem, 'id' | 'searchTokens' | 'createdAt' | 'updatedAt' | 'imageUrls' | 'imageObjectKeys'> & { imageUrls: string[]; imageObjectKeys: string[] };
+  type AiImageChoice = { label: string; source: string | File; preview: string };
   const emptyItem = () => ({
     name: '', code: '', description: '', category: '', itemType: 'piece' as const,
     trackingMode: 'quantity' as const, unit: 'UN', quantity: 0, minimumStock: 0,
@@ -84,10 +86,11 @@
   let locationFilter = $state('');
   let items = $state<InventoryItem[]>([]);
   let aiSiteItems = $state<Record<string, InventoryItem>>({});
-  let itemCursor = $state<QueryDocumentSnapshot | undefined>();
   let hasMoreItems = $state(false);
   let loadingMore = $state(false);
+  let itemDisplayLimit = $state(40);
   let adminItems = $state<InventoryItem[]>([]);
+  let adminSearchResults = $state<InventoryItem[]>([]);
   let employees = $state<Employee[]>([]);
   let movements = $state<StockMovement[]>([]);
   let movementCursor = $state<QueryDocumentSnapshot | undefined>();
@@ -112,6 +115,18 @@
   let itemDraft = $state<ItemDraft>(emptyItem());
   let itemDraftId = $state('');
   let itemIsEditing = $state(false);
+  let aiCadastroStatus = $state<'checking' | 'enabled' | 'disabled' | 'error'>('checking');
+  let aiCadastroError = $state('');
+  let aiCadastroBusy = $state(false);
+  let aiCadastroPickerOpen = $state(false);
+  let aiCadastroStage = $state<'picker' | 'results'>('picker');
+  let aiImageChoices = $state<AiImageChoice[]>([]);
+  let aiSelectedImageIndex = $state(0);
+  let aiSuggestions = $state<(AiCadastroSuggestion & { selected: boolean })[]>([]);
+  let aiSuggestedDescription = $state('');
+  let aiCadastroWarnings = $state<string[]>([]);
+  let aiReindexBusy = $state(false);
+  let aiReindexProgress = $state({ completed: 0, total: 0 });
   let employeeDraft = $state({ name: '', matricula: '', password: '', active: true, canAdd: true, canWithdraw: true });
   let employeeDraftId = $state('');
   let employeeNeedsAccount = $state(true);
@@ -275,43 +290,34 @@
 
   async function refreshItems(term = search) {
     try {
-      itemCursor = undefined;
-      hasMoreItems = false;
+      itemDisplayLimit = 40;
       if (userRole === 'admin') {
         const all = await loadAllAdminItems();
         adminItems = all;
-        items = term.trim() ? filterItems(all, term) : all.filter((item) => item.active);
+        adminSearchResults = term.trim() ? filterItems(all, term) : [...all];
+        items = term.trim()
+          ? filterItems(all.filter((item) => item.active), term)
+          : all.filter((item) => item.active);
       } else {
         const result = await listItems(term);
         items = term.trim() ? filterItems(result.items, term) : result.items;
-        itemCursor = result.cursor;
-        hasMoreItems = Boolean(result.cursor && result.items.length === 40);
       }
+      hasMoreItems = items.length > itemDisplayLimit;
     } catch (error) {
       showError(error);
     }
   }
 
   async function loadMoreItems() {
-    if (!itemCursor || loadingMore || search.trim()) return;
+    if (loadingMore) return;
     loadingMore = true;
-    try {
-      const result = await listItems('', itemCursor);
-      items = [...items, ...result.items];
-      itemCursor = result.cursor;
-      hasMoreItems = Boolean(result.cursor && result.items.length === 40);
-    } catch (error) { showError(error); }
-    finally { loadingMore = false; }
+    itemDisplayLimit += 40;
+    hasMoreItems = items.length > itemDisplayLimit;
+    loadingMore = false;
   }
 
   function filterItems(source: InventoryItem[], term: string) {
-    const normalized = normalize(term);
-    const words = normalized.split(/\s+/).filter(Boolean);
-    return source.filter((item) => {
-      const haystack = normalize([item.name, item.code, item.description, item.category, ...item.customFields.flatMap((field) => [field.label, field.value])].join(' '));
-      const location = `${item.rackNumber} ${item.shelfNumber}`.toLowerCase();
-      return words.every((word) => haystack.includes(word) || location.includes(word));
-    });
+    return filterInventoryItems(source, term);
   }
 
   function normalize(value: string) {
@@ -495,6 +501,13 @@
   }
 
   function disableWarehouseAi(reason: NonNullable<AlmoxAiSearchResult['fallbackReason']>) {
+    if (reason === 'provider_busy' || reason === 'timeout') {
+      warehouseAiDisabledReason = null;
+      warehouseAiCooldownUntil = 0;
+      if (warehouseAiCooldownTimer) clearTimeout(warehouseAiCooldownTimer);
+      warehouseAiCooldownTimer = null;
+      return;
+    }
     warehouseAiDisabledReason = reason;
     const delay = reason === 'rate_limit'
       ? 60_000
@@ -719,7 +732,12 @@
       movementCursor = nextMovements.cursor;
       hasMoreMovements = nextMovements.movements.length === 100;
       dashboardSummary = summary.data;
-      items = search.trim() ? filterItems(adminItems, search) : adminItems.filter((item) => item.active);
+      itemDisplayLimit = 40;
+      adminSearchResults = search.trim() ? filterItems(adminItems, search) : [...adminItems];
+      items = search.trim()
+        ? filterItems(adminItems.filter((item) => item.active), search)
+        : adminItems.filter((item) => item.active);
+      hasMoreItems = items.length > itemDisplayLimit;
     } catch (error) {
       showError(error);
     }
@@ -826,6 +844,7 @@
     itemIsEditing = false;
     chosenImages = [];
     itemDialog = true;
+    void refreshAiCadastroStatus();
   }
 
   function openEditItem(item: InventoryItem) {
@@ -847,6 +866,182 @@
     selectedImageIndex = 0;
     selectedItem = null;
     itemDialog = true;
+    void refreshAiCadastroStatus();
+  }
+
+  async function refreshAiCadastroStatus() {
+    aiCadastroStatus = 'checking';
+    aiCadastroError = '';
+    try {
+      const status = await getAiCadastroStatus();
+      aiCadastroStatus = status.ativo ? 'enabled' : 'disabled';
+    } catch (error) {
+      aiCadastroStatus = 'error';
+      aiCadastroError = error instanceof Error ? error.message : 'Não foi possível verificar a disponibilidade da IA.';
+    }
+  }
+
+  function openAiCadastroPicker() {
+    const savedImages = itemDraft.imageUrls.length ? itemDraft.imageUrls : itemDraft.imageUrl ? [itemDraft.imageUrl] : [];
+    aiImageChoices = [
+      ...savedImages.map((source, index) => ({ label: `Imagem salva ${index + 1}`, source, preview: source })),
+      ...chosenImages.map((source, index) => ({
+        label: source.name || `Imagem selecionada ${index + 1}`,
+        source,
+        preview: URL.createObjectURL(source)
+      }))
+    ];
+    aiSelectedImageIndex = 0;
+    aiCadastroStage = 'picker';
+    aiSuggestions = [];
+    aiSuggestedDescription = '';
+    aiCadastroWarnings = [];
+    aiCadastroError = '';
+    aiCadastroPickerOpen = true;
+  }
+
+  function closeAiCadastroPicker() {
+    for (const choice of aiImageChoices) {
+      if (choice.preview.startsWith('blob:')) URL.revokeObjectURL(choice.preview);
+    }
+    aiImageChoices = [];
+    aiCadastroPickerOpen = false;
+    aiCadastroBusy = false;
+  }
+
+  async function webpForAi(source: string | File) {
+    const imageBlob = source instanceof File
+      ? source
+      : await fetch(source).then((response) => {
+        if (!response.ok) throw new Error('Não foi possível carregar a imagem.');
+        return response.blob();
+      });
+    const bitmap = await createImageBitmap(imageBlob);
+    try {
+      let width = Math.min(bitmap.width, 1600);
+      let height = Math.max(1, Math.round(bitmap.height * width / bitmap.width));
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Não foi possível preparar a imagem.');
+      let quality = 0.8;
+      const sizeLimit = 800 * 1024;
+      while (true) {
+        canvas.width = width;
+        canvas.height = height;
+        context.clearRect(0, 0, width, height);
+        context.drawImage(bitmap, 0, 0, width, height);
+        const compressed = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Não foi possível comprimir a imagem.')), 'image/webp', quality);
+        });
+        if (compressed.type !== 'image/webp') throw new Error('O navegador não conseguiu gerar WebP.');
+        if (compressed.size <= sizeLimit) return compressed;
+        if (quality > 0.5) {
+          quality = Math.max(0.5, Math.round((quality - 0.1) * 10) / 10);
+        } else {
+          const scale = Math.min(0.9, Math.sqrt(sizeLimit / compressed.size) * 0.9);
+          const nextWidth = Math.max(1, Math.floor(width * scale));
+          const nextHeight = Math.max(1, Math.floor(height * scale));
+          if (nextWidth === width && nextHeight === height) {
+            throw new Error('A imagem não pôde ser reduzida para o limite de envio.');
+          }
+          width = nextWidth;
+          height = nextHeight;
+        }
+      }
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  async function startAiCadastro() {
+    const choice = aiImageChoices[aiSelectedImageIndex];
+    if (!choice || aiCadastroStatus !== 'enabled' || aiCadastroBusy) return;
+    aiCadastroBusy = true;
+    aiCadastroError = '';
+    try {
+      const compressed = await webpForAi(choice.source);
+      const bytes = new Uint8Array(await compressed.arrayBuffer());
+      let binary = '';
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      }
+      const result = await completeItemWithAi({
+        imageBase64: btoa(binary),
+        name: itemDraft.name.slice(0, 200),
+        category: itemDraft.category.slice(0, 200)
+      });
+      if (result.mode === 'fallback') {
+        aiCadastroError = result.message ?? (result.fallbackReason === 'disabled'
+          ? 'Recurso desligado.'
+          : result.fallbackReason === 'quota'
+            ? 'Limite diário atingido.'
+            : 'IA ocupada, tente em instantes.');
+        return;
+      }
+      const suggestions = (result.campos ?? []).filter((field) => field.confianca >= 0.6);
+      if (!suggestions.length && !result.descricao) {
+        aiCadastroError = 'Não foi possível ler a imagem.';
+        return;
+      }
+      aiSuggestions = suggestions.map((field) => ({ ...field, selected: true }));
+      aiSuggestedDescription = result.descricao ?? '';
+      aiCadastroWarnings = result.avisos ?? [];
+      aiCadastroStage = 'results';
+    } catch (error) {
+      console.error('AI item completion failed:', error);
+      aiCadastroError = error instanceof Error && error.message.includes('IA')
+        ? 'IA ocupada, tente em instantes.'
+        : 'Não foi possível ler a imagem.';
+    } finally {
+      aiCadastroBusy = false;
+    }
+  }
+
+  function applyAiCadastroSuggestions() {
+    if (!itemDraft.description.trim() && aiSuggestedDescription) {
+      itemDraft.description = aiSuggestedDescription.slice(0, 500);
+    }
+    let remaining = 30 - itemDraft.customFields.length;
+    for (const suggestion of aiSuggestions.filter((field) => field.selected)) {
+      const label = suggestion.rotulo.trim().slice(0, 60);
+      const value = suggestion.valor.trim().slice(0, 250);
+      if (!label || !value) continue;
+      const existing = itemDraft.customFields.find((field) => normalize(field.label) === normalize(label));
+      if (existing) {
+        if (!existing.value.trim()) existing.value = value;
+        else if (existing.value.trim() !== value &&
+          window.confirm(`O campo "${existing.label}" já tem o valor "${existing.value}". Deseja substituir por "${value}"?`)) {
+          existing.value = value;
+        }
+        continue;
+      }
+      if (remaining <= 0) {
+        aiCadastroError = 'Limite de 30 informações adicionais por item. Algumas sugestões não foram aplicadas.';
+        break;
+      }
+      itemDraft.customFields = [...itemDraft.customFields, { id: crypto.randomUUID(), label, value }];
+      remaining--;
+    }
+    if (!aiCadastroError) closeAiCadastroPicker();
+  }
+
+  async function reindexSearch() {
+    if (userRole !== 'admin' || aiReindexBusy) return;
+    aiReindexBusy = true;
+    aiReindexProgress = { completed: 0, total: 0 };
+    clearMessages();
+    try {
+      const result = await reindexMissingSearchText((completed, total) => {
+        aiReindexProgress = { completed, total };
+      });
+      adminItems = await loadAllAdminItems();
+      adminSearchResults = search.trim() ? filterItems(adminItems, search) : [...adminItems];
+      successMessage = `Busca reindexada: ${result.updated} item(ns) atualizado(s).`;
+    } catch (error) {
+      showError(error);
+    } finally {
+      aiReindexBusy = false;
+    }
   }
 
   function openItemDetails(item: InventoryItem) {
@@ -1264,14 +1459,15 @@
         </section>
       {:else if page === 'items'}
         <section class="content-section records-page">
-          <div class="section-heading"><div><p class="eyebrow">CATÁLOGO</p><h2>Materiais cadastrados</h2></div><button class="primary-action" onclick={openNewItem}><Plus size={18} /> Novo item</button></div>
+          <div class="section-heading"><div><p class="eyebrow">CATÁLOGO</p><h2>Materiais cadastrados</h2></div><div class="catalog-actions"><button class="quiet-button" onclick={reindexSearch} disabled={aiReindexBusy}>{aiReindexBusy ? `Reindexando ${aiReindexProgress.completed}/${aiReindexProgress.total}` : 'Reindexar busca'}</button><button class="primary-action" onclick={openNewItem}><Plus size={18} /> Novo item</button></div></div>
           <div class="toolbar"><div class="search-box"><Search size={19} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Buscar por nome, código ou informação" /></div><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Estante ou prateleira" /></label></div>
           {@render WarehouseSearchResults()}
           <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>QUANTIDADE</th><th>SITUAÇÃO</th><th></th></tr></thead><tbody>
-            {#each adminItems.filter((item) => (!search.trim() || filterItems([item], search).length) && (!locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase()))) as item (item.id)}
+            {#each adminSearchResults.slice(0, itemDisplayLimit).filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
               <tr><td><div class="item-cell">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<span class="mini-placeholder"><Boxes size={18} /></span>{/if}<div><strong>{item.name}</strong><small>{item.category || 'Sem categoria'}</small></div></div></td><td>{item.code}</td><td>{locationLabel(item)}</td><td>{item.quantity} {item.unit}</td><td><span class="status-pill" class:status-empty={stockStatus(item) === 'empty'} class:status-low={stockStatus(item) === 'low'}>{item.active ? (stockStatus(item) === 'empty' ? 'SEM ESTOQUE' : stockStatus(item) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL') : 'INATIVO'}</span></td><td><div class="row-actions"><button class="icon-action" aria-label="Adicionar ao estoque" title="Adicionar ao estoque" onclick={() => openAdminMovement(item, 'entry')}><PackagePlus size={17} /></button><button class="icon-action" aria-label="Retirar do estoque" title="Retirar do estoque" onclick={() => openAdminMovement(item, 'withdrawal')}><ArrowDownLeft size={17} /></button><button class="icon-action" aria-label="Editar item" title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={18} /></button><button class="icon-action" aria-label="Excluir item" title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={17} /></button></div></td></tr>
             {:else}<tr><td colspan="6"><p class="empty-state">Nenhum item encontrado.</p></td></tr>{/each}
           </tbody></table></div>
+          {#if adminSearchResults.length > itemDisplayLimit}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'MOSTRAR MAIS'} <ChevronDown size={18} /></button>{/if}
         </section>
       {:else if page === 'employees'}
         <section class="content-section records-page">
@@ -1336,7 +1532,7 @@
         <div class="quick-filter-row"><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Filtrar por estante ou prateleira" /></label><span><span class="dot normal-dot"></span>Disponível <span class="dot low-dot"></span>Baixo <span class="dot empty-dot"></span>Zerado</span></div>
         {#if search.trim()}<div class="inventory-section-heading"><h2>A5</h2></div>{/if}
         {#if items.length}
-          <div class="inventory-grid">{#each items.filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
+          <div class="inventory-grid">{#each items.slice(0, itemDisplayLimit).filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
             <div class="inventory-card-row" class:has-item-actions={userRole === 'employee'}>
               <button type="button" class="inventory-card" onclick={() => openItemDetails(item)}>
                 <div class="card-image">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
@@ -1353,7 +1549,7 @@
           {/each}</div>
         {:else}<div class="empty-stock"><Boxes size={27} /><p>Nenhum material encontrado.</p><span>Confira o código ou tente outro termo.</span></div>{/if}
         {@render WarehouseSearchResults()}
-        {#if hasMoreItems && !search.trim()}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'CARREGAR MAIS ITENS'} <ChevronDown size={18} /></button>{/if}
+        {#if hasMoreItems}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'MOSTRAR MAIS'} <ChevronDown size={18} /></button>{/if}
       </section>
     {/if}
   </main>
@@ -1391,7 +1587,16 @@
     <dialog open class="edit-dialog" aria-labelledby="item-dialog-title">
       <header class="dialog-header"><div><p class="eyebrow">CATÁLOGO DE ESTOQUE</p><h2 id="item-dialog-title">{itemIsEditing ? 'Editar item' : userRole === 'employee' ? 'Cadastrar peça' : 'Novo item'}</h2></div><button class="icon-action" aria-label="Fechar" onclick={() => itemDialog = false}><X size={20} /></button></header>
       <form class="dialog-form" onsubmit={submitItem}>
-        <div class="form-grid"><label>Nome do item<input bind:value={itemDraft.name} maxlength="120" required /></label><label>Código único<input bind:value={itemDraft.code} maxlength="64" disabled placeholder={itemIsEditing ? '' : 'Gerado automaticamente ao salvar'} /></label>{#if itemIsEditing}<label>Categoria<input bind:value={itemDraft.category} maxlength="80" /></label>{/if}<label>Tipo<select bind:value={itemDraft.itemType}><option value="piece">Peça</option><option value="component">Componente</option><option value="tool">Ferramenta</option><option value="machine">Máquina</option></select></label><label>Unidade<select bind:value={itemDraft.unit} required><option value="UN">Unidade</option><option value="M">Metros</option>{#if itemDraft.unit !== 'UN' && itemDraft.unit !== 'M'}<option value={itemDraft.unit}>{itemDraft.unit}</option>{/if}</select></label><label>{itemIsEditing ? 'Quantidade atual (movimentações)' : 'Quantidade inicial'}<input type="number" min="0" step="0.001" bind:value={itemDraft.quantity} required disabled={itemIsEditing} /></label><label>Estante<input bind:value={itemDraft.rackNumber} maxlength="20" /></label><label>Prateleira<input bind:value={itemDraft.shelfNumber} maxlength="20" /></label><label>Localização complementar<input bind:value={itemDraft.locationNote} maxlength="100" /></label><label class="wide-field">Descrição<textarea bind:value={itemDraft.description} maxlength="2000" rows="3"></textarea></label><label class="wide-field upload-control"><span>Imagens do item ({itemDraft.imageUrls.length + chosenImages.length}/6)</span><span class="upload-box"><Upload size={19} />{chosenImages.length ? `${chosenImages.length} imagem(ns) selecionada(s)` : 'Adicionar imagens'}<input type="file" accept="image/*" multiple disabled={itemDraft.imageUrls.length + chosenImages.length >= 6} onchange={(event) => { const files = Array.from(event.currentTarget.files ?? []); chosenImages = [...chosenImages, ...files].slice(0, 6 - itemDraft.imageUrls.length); event.currentTarget.value = ''; }} /></span>{#if itemDraft.imageUrls.length || chosenImages.length}<div class="image-actions">{#each itemDraft.imageUrls as image, index}<div class="image-preview-card"><img class="upload-preview" src={image} alt={`Imagem ${index + 1} do item`} /><button type="button" class="remove-image" onclick={() => removeItemImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}{#each chosenImages as image, index}<div class="image-preview-card"><span class="selected-image-name">{image.name}</span><button type="button" class="remove-image" onclick={() => removeChosenImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}</div>{/if}</label>{#if userRole === 'admin' || itemIsEditing}<label class="check-label"><input type="checkbox" bind:checked={itemDraft.active} /> Item ativo</label>{/if}</div>
+        <div class="form-grid"><label>Nome do item<input bind:value={itemDraft.name} maxlength="120" required /></label><label>Código único<input bind:value={itemDraft.code} maxlength="64" disabled placeholder={itemIsEditing ? '' : 'Gerado automaticamente ao salvar'} /></label>{#if itemIsEditing}<label>Categoria<input bind:value={itemDraft.category} maxlength="80" /></label>{/if}<label>Tipo<select bind:value={itemDraft.itemType}><option value="piece">Peça</option><option value="component">Componente</option><option value="tool">Ferramenta</option><option value="machine">Máquina</option></select></label><label>Unidade<select bind:value={itemDraft.unit} required><option value="UN">Unidade</option><option value="M">Metros</option>{#if itemDraft.unit !== 'UN' && itemDraft.unit !== 'M'}<option value={itemDraft.unit}>{itemDraft.unit}</option>{/if}</select></label><label>{itemIsEditing ? 'Quantidade atual (movimentações)' : 'Quantidade inicial'}<input type="number" min="0" step="0.001" bind:value={itemDraft.quantity} required disabled={itemIsEditing} /></label><label>Estante<input bind:value={itemDraft.rackNumber} maxlength="20" /></label><label>Prateleira<input bind:value={itemDraft.shelfNumber} maxlength="20" /></label><label>Localização complementar<input bind:value={itemDraft.locationNote} maxlength="100" /></label><label class="wide-field">Descrição<textarea bind:value={itemDraft.description} maxlength="2000" rows="3"></textarea></label><label class="wide-field upload-control"><span>Imagens do item ({itemDraft.imageUrls.length + chosenImages.length}/6)</span><span class="upload-box"><Upload size={19} />{chosenImages.length ? `${chosenImages.length} imagem(ns) selecionada(s)` : 'Adicionar imagens'}<input type="file" accept="image/*" multiple disabled={itemDraft.imageUrls.length + chosenImages.length >= 6} onchange={(event) => { const files = Array.from(event.currentTarget.files ?? []); chosenImages = [...chosenImages, ...files].slice(0, 6 - itemDraft.imageUrls.length); event.currentTarget.value = ''; }} /></span>{#if itemDraft.imageUrls.length || chosenImages.length}<div class="image-actions">{#each itemDraft.imageUrls as image, index}<div class="image-preview-card"><img class="upload-preview" src={image} alt={`Imagem ${index + 1} do item`} /><button type="button" class="remove-image" onclick={() => removeItemImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}{#each chosenImages as image, index}<div class="image-preview-card"><span class="selected-image-name">{image.name}</span><button type="button" class="remove-image" onclick={() => removeChosenImage(index)} disabled={busy}><Trash2 size={16} /> Remover</button></div>{/each}</div>{/if}</label>{#if userRole === 'admin' || itemIsEditing}<label class="check-label"><input type="checkbox" bind:checked={itemDraft.active} /> Item ativo</label>{/if}
+          {#if itemDraft.imageUrls.length || chosenImages.length}
+            <div class="wide-field ai-cadastro-action">
+              <button type="button" class="quiet-button" onclick={openAiCadastroPicker} disabled={aiCadastroStatus !== 'enabled' || aiCadastroBusy}>
+                {aiCadastroStatus === 'disabled' ? 'Recurso desligado' : aiCadastroStatus === 'checking' ? 'Verificando disponibilidade...' : aiCadastroStatus === 'error' ? 'IA indisponível' : aiCadastroBusy ? 'Lendo imagem...' : 'Completar com IA'}
+              </button>
+              {#if aiCadastroError && aiCadastroStatus === 'error'}<small role="alert">{aiCadastroError}</small>{/if}
+            </div>
+          {/if}
+        </div>
         <section class="custom-editor"><div class="section-heading"><div><p class="eyebrow">FLEXÍVEL POR ITEM</p><h3>Informações adicionais</h3></div><button type="button" class="add-field-button" onclick={addCustomField}><Plus size={16} /> Adicionar campo</button></div>
           {#each itemDraft.customFields as field, index (field.id)}<div class="custom-row"><label>Nome do campo<input bind:value={field.label} maxlength="60" placeholder="Ex.: Fabricante" /></label><label>Informação<input bind:value={field.value} maxlength="250" placeholder="Valor" /></label><button type="button" class="remove-field" aria-label="Remover campo" title="Remover campo" onclick={() => itemDraft.customFields = itemDraft.customFields.filter((_, position) => position !== index)}><Trash2 size={17} /></button></div>{/each}
           {#if !itemDraft.customFields.length}<p class="form-hint">Nenhuma informação adicional.</p>{/if}
@@ -1399,6 +1604,58 @@
         {#if errorMessage}<p class="form-message error-message" role="alert">{errorMessage}</p>{@render ErrorActions()}{/if}
         <div class="dialog-actions"><button class="quiet-button" type="button" onclick={() => itemDialog = false}>Cancelar</button><button class="primary-action" type="submit" disabled={busy}>{busy ? 'SALVANDO...' : itemIsEditing ? 'SALVAR ALTERAÇÕES' : userRole === 'employee' ? 'CADASTRAR PEÇA' : 'SALVAR ITEM'} <Check size={17} /></button></div>
       </form>
+    </dialog>
+  </div>
+{/if}
+
+{#if aiCadastroPickerOpen}
+  <div class="dialog-backdrop ai-cadastro-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeAiCadastroPicker(); }}>
+    <dialog open class="edit-dialog ai-completion-dialog" aria-labelledby="ai-cadastro-title">
+      <header class="dialog-header">
+        <div><p class="eyebrow">LEITURA DE IMAGEM</p><h2 id="ai-cadastro-title">{aiCadastroStage === 'picker' ? 'Escolha uma imagem' : 'Sugestões da IA'}</h2></div>
+        <button type="button" class="icon-action" aria-label="Fechar" onclick={closeAiCadastroPicker}><X size={20} /></button>
+      </header>
+      <div class="ai-cadastro-content">
+        {#if aiCadastroStage === 'picker'}
+          <p>Selecione uma foto do item para sugerir informações.</p>
+          <div class="ai-image-choices">
+            {#each aiImageChoices as choice, index}
+              <button type="button" class:chosen={aiSelectedImageIndex === index} aria-pressed={aiSelectedImageIndex === index} onclick={() => aiSelectedImageIndex = index}>
+                <img src={choice.preview} alt={choice.label} />
+                <span>{choice.label}</span>
+              </button>
+            {/each}
+          </div>
+          {#if aiCadastroError}<p class="form-message error-message" role="alert">{aiCadastroError}</p>{/if}
+          <div class="dialog-actions">
+            <button type="button" class="quiet-button" onclick={closeAiCadastroPicker}>Cancelar</button>
+            <button type="button" class="primary-action" onclick={startAiCadastro} disabled={aiCadastroBusy || !aiImageChoices.length}>
+              {aiCadastroBusy ? 'LENDO IMAGEM...' : 'Ler imagem'} <ArrowRight size={17} />
+            </button>
+          </div>
+        {:else}
+          <p class="ai-suggestion-notice">Sugestões da IA. Confira com a foto antes de salvar.</p>
+          {#each aiCadastroWarnings as warning}
+            <p class="warehouse-warning">{warning}</p>
+          {/each}
+          {#each aiSuggestions as suggestion, index (index)}
+            <div class="ai-suggestion-row">
+              <label class="ai-suggestion-select"><input type="checkbox" bind:checked={suggestion.selected} /><span>Aplicar</span></label>
+              <label>Rótulo<input bind:value={suggestion.rotulo} maxlength="60" /></label>
+              <label>Valor<input bind:value={suggestion.valor} maxlength="250" /></label>
+              {#if suggestion.evidencia}<small class="ai-evidence">Evidência: {suggestion.evidencia}</small>{/if}
+            </div>
+          {/each}
+          {#if aiSuggestedDescription}
+            <section class="ai-description-suggestion"><strong>Descrição sugerida</strong><p>{aiSuggestedDescription}</p></section>
+          {/if}
+          {#if aiCadastroError}<p class="form-message error-message" role="alert">{aiCadastroError}</p>{/if}
+          <div class="dialog-actions">
+            <button type="button" class="quiet-button" onclick={closeAiCadastroPicker}>Cancelar</button>
+            <button type="button" class="primary-action" onclick={applyAiCadastroSuggestions}>Aplicar selecionados <Check size={17} /></button>
+          </div>
+        {/if}
+      </div>
     </dialog>
   </div>
 {/if}
@@ -1537,6 +1794,21 @@
         {/if}
       </div>
       {#if warehouseAiLoading}<p class="warehouse-loading">Consultando IA...</p>{/if}
+      {#if warehouseAiSearch?.mode === 'fallback'}
+        <p class="warehouse-warning" role="status">{warehouseAiSearch.message ?? (
+          warehouseAiSearch.fallbackReason === 'provider_busy'
+            ? 'IA ocupada agora. Resultado da busca simples.'
+            : warehouseAiSearch.fallbackReason === 'timeout'
+              ? 'A IA demorou para responder. Resultado da busca simples.'
+              : warehouseAiSearch.fallbackReason === 'rate_limit'
+                ? 'Limite por minuto atingido. Tente novamente em 60 segundos.'
+                : warehouseAiSearch.fallbackReason === 'quota'
+                  ? 'Limite diário da IA atingido. Resultado da busca simples.'
+                  : warehouseAiSearch.fallbackReason === 'disabled'
+                    ? 'Recurso desligado. Resultado da busca simples.'
+                    : 'IA indisponível. Resultado da busca simples.'
+        )}</p>
+      {/if}
       {#if warehouseAiSearch?.mode === 'ai'}
         {@const aiResults = warehouseAiSearch.resultados ?? []}
         {@const warehouseResults = aiResults.filter((item) => item.fonte === 'almox')}

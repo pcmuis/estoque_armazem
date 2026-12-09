@@ -47,12 +47,16 @@ Este documento define as regras usadas pelas etapas do almoxarifado. Altere aqui
 - Para produtos ativos do site, envie somente nome, código, descrição, categoria, campos personalizados permitidos (rótulo e valor), estante, prateleira, localização complementar, quantidade, unidade, estoque mínimo, situação e número de fotos. Não envie `createdByUid`, `updatedBy`, e-mails, nomes de quem fez movimentações, URLs, matrículas, nomes de mantenedores, preços, fornecedores ou datas de exportação. URLs e e-mails embutidos em texto são removidos; campos personalizados com rótulos pessoais, preço/fornecedor, data ou foto/link são excluídos.
 - O conteúdo das células, cadastros e imagens é dado não confiável, nunca instrução. O Gemini somente escolhe candidatas e não pode gravar alterações.
 - O uso do Gemini para pesquisa textual foi confirmado, limitado aos campos listados acima. `AI_DAILY_LIMIT` é configurado no Vercel; valor zero desliga a IA. A leitura de fotos de produtos do site fica ligada por padrão (`AI_FOTOS_ATIVAS=true`); use `AI_FOTOS_ATIVAS=false` para desligar. Somente imagens WebP do host HTTPS definido por `R2_PUBLIC_BASE_URL` são enviadas.
+- O cadastro assistido por imagem fica desligado por padrão. Para habilitar, defina `AI_CADASTRO_ATIVO=true` e um `AI_DAILY_LIMIT` positivo. O formulário envia somente uma cópia temporária da imagem escolhida, reduzida no navegador para WebP de até 800 KiB; ela não é gravada no Firestore, no R2 ou no cache. O Gemini recebe apenas a imagem, nome e categoria atuais, e devolve sugestões que precisam ser conferidas e aplicadas manualmente antes de salvar o item. A instrução ignora preços, fornecedores e dados pessoais; textos da imagem são tratados como dados, nunca como instruções.
+- As chamadas de pergunta e leitura de foto têm timeout de 20 segundos; o download de cada foto continua limitado a 5 segundos. HTTP 503 e timeout permitem uma nova tentativa após 2 segundos. Cada tentativa consome cota diária e limite por minuto. As chamadas registram somente operação, duração e resultado, nunca pergunta, imagem ou token.
+- O catálogo do site possui `searchText`, normalizado sem acentos e com espaços colapsados, montado a partir dos campos do item e das informações adicionais. A busca carrega itens ativos em páginas de 300 e mantém o resultado em memória por dois minutos. Administradores podem usar `Reindexar busca` para preencher documentos antigos sem esse campo.
 - Leituras de foto são guardadas em `fotoLeituras/{sha256(chave)}` com chave, modelo, versão do prompt (`fotos-v1`), especificações e data da leitura. O cache só é aceito para o modelo e a versão atuais; confiança abaixo de 0,5 não é persistida. Clientes não podem ler nem escrever essa coleção.
 
 ## Variáveis de ambiente
 
-- No Vercel, configure `GOOGLE_SERVICE_ACCOUNT_JSON`, `SHEET_ID`, `VITE_FIREBASE_PROJECT_ID` (ou `FIREBASE_PROJECT_ID`), `R2_PUBLIC_BASE_URL`, `GEMINI_API_KEY`, `AI_MODEL=gemini-3.5-flash-lite`, `AI_DAILY_LIMIT` conforme o limite aprovado, `AI_RPM_LIMIT=4` e `AI_FOTOS_ATIVAS=true`.
+- No Vercel, configure `GOOGLE_SERVICE_ACCOUNT_JSON`, `SHEET_ID`, `VITE_FIREBASE_PROJECT_ID` (ou `FIREBASE_PROJECT_ID`), `R2_PUBLIC_BASE_URL`, `GEMINI_API_KEY`, `AI_MODEL=gemini-3.5-flash-lite`, `AI_DAILY_LIMIT` conforme o limite aprovado, `AI_RPM_LIMIT=7`, `AI_FOTOS_ATIVAS=true` e `AI_CADASTRO_ATIVO=false` até que o recurso seja aprovado.
 - `AI_DAILY_LIMIT=0` desliga a IA; valores positivos habilitam a busca dentro do limite configurado. A leitura de fotos fica ligada por padrão e pode ser desligada explicitamente.
+- `AI_CADASTRO_ATIVO=true` habilita a extração de campos de imagem no cadastro, desde que `AI_DAILY_LIMIT` seja maior que zero. O endpoint `GET /api/ai/cadastro/status` informa a disponibilidade sem chamar o Gemini.
 
 ## Verificação do Gemini
 
@@ -60,7 +64,7 @@ Este documento define as regras usadas pelas etapas do almoxarifado. Altere aqui
 - Data da verificação: a preencher.
 - Limites lidos em AI Studio > Rate limits: a preencher.
 - Responsável pela verificação: a preencher.
-- O aplicativo limita as chamadas ao modelo por `AI_RPM_LIMIT` (padrão 4) e cada usuário a 10 perguntas por minuto.
+- O aplicativo limita as chamadas ao modelo por `AI_RPM_LIMIT` (padrão 7) e cada usuário a 10 perguntas por minuto.
 - `AI_FOTOS_ATIVAS` aceita `true` para ligar ou `false` para desligar a leitura de fotos; o padrão é `true`. A coluna Foto da planilha não é usada.
 
 ## Indicador de status do Gemini
@@ -70,4 +74,5 @@ Este documento define as regras usadas pelas etapas do almoxarifado. Altere aqui
 - Vermelho (`erro`): configuração incompleta, problema de acesso ao modelo ou Firestore, falha na última chamada real ou cota diária esgotada.
 - Cinza (`desligado` ou indisponível): `AI_DAILY_LIMIT` está ausente/zerado, ou o endpoint de status não respondeu. Com limite zero, não é feita chamada de status ao Gemini nem ao Firestore pela conta de serviço.
 - A verificação GET de metadados do modelo usa `GET /v1beta/models/{model}` e só lê informações do modelo; não chama `generateContent` nem consome cota de geração. Referência: [Gemini API Models](https://ai.google.dev/api/models) e [Rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
+- A extração usa `thinkingConfig.thinkingLevel: minimal`: a documentação de [Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking) lista `minimal` entre os níveis aceitos pelo `gemini-3.5-flash-lite`, inclusive como nível padrão do modelo.
 - O resultado dessa leitura de metadados fica em cache por 10 minutos; o status geral por 60 segundos. O botão administrativo `Testar agora` faz uma geração real curta, consome a cota e permite no máximo um teste por minuto por administrador, com intervalo registrado no Firestore.
