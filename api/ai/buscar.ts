@@ -11,8 +11,9 @@ import {
   type PhotoReference,
   type SiteCandidate
 } from '../_lib/ai-site.js';
+import { recordLastAiResult } from '../_lib/ai-status.js';
 import { incrementGoogleFirestoreInteger } from '../_lib/google.js';
-import { UnauthorizedError } from '../_lib/firebase-auth.js';
+import { requireInventoryActor, UnauthorizedError } from '../_lib/firebase-auth.js';
 import type { VercelRequestLike, VercelResponseLike } from '../_lib/vercel-types.js';
 
 type ModelChoice = { fonte: 'almox' | 'site'; id: string; motivo: string };
@@ -304,6 +305,8 @@ type AiResultItem =
       quantidadeAtual: number;
       duplicado: boolean;
       colunas: AlmoxCandidate['colunas'];
+      quantidadeInvalidaLinha: null;
+      linhasAjustesInvalidas: [];
     };
   }
   | {
@@ -373,7 +376,9 @@ function formatResponse(
           variacao: candidate.variacao,
           quantidadeAtual: candidate.quantidadeAtual,
           duplicado: candidate.duplicado,
-          colunas: candidate.colunas
+          colunas: candidate.colunas,
+          quantidadeInvalidaLinha: null,
+          linhasAjustesInvalidas: []
         }
       });
       continue;
@@ -421,7 +426,8 @@ async function callGemini(body: Record<string, unknown>) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);
   try {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    const modelName = model.replace(/^models\//, '');
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       signal: controller.signal,
@@ -437,16 +443,38 @@ async function callGemini(body: Record<string, unknown>) {
     };
     const text = result.candidates?.[0]?.content?.parts?.find((part) => typeof part.text === 'string')?.text;
     if (!text) throw new Error('Gemini não devolveu uma resposta JSON.');
-    return JSON.parse(text) as unknown;
+    const parsed = JSON.parse(text) as unknown;
+    await recordGeminiOutcome(true, null);
+    return parsed;
   } catch (error) {
     if (controller.signal.aborted) {
       const timeoutError = new Error('Tempo limite do Gemini excedido.');
       Object.assign(timeoutError, { timeout: true });
+      await recordGeminiOutcome(false, 'tempo limite do Gemini excedido');
       throw timeoutError;
     }
+    const statusCode = error && typeof error === 'object' && 'status' in error
+      ? Number(error.status)
+      : null;
+    const reason = statusCode === 401 || statusCode === 403
+      ? 'chave inválida ou sem acesso'
+      : statusCode === 404
+        ? 'modelo não encontrado'
+        : statusCode === 429
+          ? 'limite do Google atingido'
+          : 'não foi possível falar com o Google';
+    await recordGeminiOutcome(false, reason);
     throw error;
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+async function recordGeminiOutcome(ok: boolean, motivo: string | null) {
+  try {
+    await recordLastAiResult(ok, motivo);
+  } catch (error) {
+    console.error('Could not save last Gemini result:', error);
   }
 }
 
@@ -537,8 +565,13 @@ function candidateFingerprint(almox: AlmoxCandidate[], site: SiteCandidate[]) {
 }
 
 function cacheKey(query: string, dataExportacao: string | null, adjustmentCount: number, fingerprint: string) {
-  const photosEnabled = process.env.AI_FOTOS_ATIVAS?.trim().toLowerCase() === 'true';
+  const photosEnabled = photoReadingEnabled();
   return `${normalize(query)}|${dataExportacao ?? 'invalid'}|${adjustmentCount}|${fingerprint}|${process.env.AI_MODEL ?? ''}|fotos-v1|${photosEnabled}`;
+}
+
+function photoReadingEnabled() {
+  const configured = process.env.AI_FOTOS_ATIVAS?.trim().toLowerCase();
+  return configured !== 'false';
 }
 
 function imagePayload(result: ModelResult, lookup: Map<string, AlmoxCandidate | SiteCandidate>) {
@@ -630,7 +663,7 @@ export default async function handler(request: VercelRequestLike, response: Verc
   }
 
   try {
-    const actor = await requireAlmoxActor(request);
+    const { uid } = await requireInventoryActor(request);
     const body = request.body && typeof request.body === 'object'
       ? request.body as Record<string, unknown>
       : {};
@@ -639,23 +672,24 @@ export default async function handler(request: VercelRequestLike, response: Verc
       return response.status(400).json({ error: 'A pergunta deve ter de 1 a 200 caracteres.' });
     }
 
-    const rateLimitReason = checkUserRateLimit(actor.uid);
+    const rateLimitReason = checkUserRateLimit(uid);
     if (rateLimitReason) return fallback(response, rateLimitReason);
 
     const rpmLimit = integerEnvironment('AI_RPM_LIMIT', 4);
     const dailyLimit = integerEnvironment('AI_DAILY_LIMIT', 0);
     if (dailyLimit === 0) return fallback(response, 'disabled');
 
+    const actor = await requireAlmoxActor(request);
     const projectId = process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID;
     if (!projectId) throw new Error('VITE_FIREBASE_PROJECT_ID não está configurado no Vercel.');
-    const photoReadingEnabled = process.env.AI_FOTOS_ATIVAS?.trim().toLowerCase() === 'true';
+    const photosEnabled = photoReadingEnabled();
     const candidateData = await buscarCandidatas(query);
     const siteData = await findActiveSiteCandidates(projectId, query, candidateData.termos);
     const almoxCandidates = candidateData.candidatos.slice(0, 20);
     const siteCandidates = siteData.candidates;
     const warnings = [...candidateData.avisos];
-    if (!photoReadingEnabled) warnings.push('Leitura de fotos desligada');
-    if (photoReadingEnabled) {
+    if (!photosEnabled) warnings.push('Leitura de fotos desligada');
+    if (photosEnabled) {
       try {
         await attachCachedPhotoReadings(projectId, siteCandidates, process.env.AI_MODEL ?? '');
       } catch (error) {
@@ -726,7 +760,7 @@ export default async function handler(request: VercelRequestLike, response: Verc
       });
     }
 
-    const firstCallReason = await consumeModelCall(projectId, dailyLimit, rpmLimit, actor.uid);
+    const firstCallReason = await consumeModelCall(projectId, dailyLimit, rpmLimit, uid);
     if (firstCallReason) return fallback(response, firstCallReason);
 
     const lookup = candidateLookup(almoxCandidates, siteCandidates);
@@ -746,12 +780,12 @@ export default async function handler(request: VercelRequestLike, response: Verc
     }
 
     let readings: ModelPhotoReading[] = [];
-    if (modelResult.intencao !== 'fora_do_escopo' && modelResult.precisaFoto && photoReadingEnabled) {
-      const photoResult = await readSelectedPhotos(query, modelResult, lookup, projectId, dailyLimit, rpmLimit, actor.uid);
+    if (modelResult.intencao !== 'fora_do_escopo' && modelResult.precisaFoto && photosEnabled) {
+      const photoResult = await readSelectedPhotos(query, modelResult, lookup, projectId, dailyLimit, rpmLimit, uid);
       modelResult = photoResult.result;
       readings = photoResult.readings;
       warnings.push(...photoResult.avisos);
-    } else if (modelResult.precisaFoto && !photoReadingEnabled) {
+    } else if (modelResult.precisaFoto && !photosEnabled) {
       warnings.push('Leitura de fotos desligada');
     }
 

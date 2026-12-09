@@ -23,19 +23,23 @@ export default async function handler(request: VercelRequestLike, response: Verc
     const exportDate = parseExportDate(exportRows[0]?.[1]);
     const avisos: string[] = [];
     if (!exportDate) {
-      avisos.push('A data de exportação está vazia ou inválida; não foi possível calcular lançamentos desde a exportação.');
+      const b1Raw = exportRows[0]?.[1] ?? '';
+      avisos.push(`A data de exportação está vazia ou inválida; valor lido em B1: "${b1Raw}". Não foi possível calcular lançamentos desde a exportação.`);
     } else if (Date.now() - exportDate.getTime() > 24 * 60 * 60 * 1000) {
       avisos.push('A exportação tem mais de 24 horas.');
     }
 
-    const itens = createWarehouseItems(exportRows, adjustmentRows, synonymRows, query, exportDate);
-    if (itens.some((item) => item.duplicado)) {
+    const searchResult = createWarehouseItems(exportRows, adjustmentRows, synonymRows, query, exportDate);
+    avisos.push(...searchResult.avisos);
+    if (searchResult.itens.some((item) => item.duplicado)) {
       avisos.push('Há código repetido na exportação; os itens duplicados estão marcados.');
     }
     return response.status(200).json({
       dataExportacao: exportDate?.toISOString() ?? null,
       avisos,
-      itens
+      itens: searchResult.itens,
+      totalItens: searchResult.totalItens,
+      mensagemSemResultado: searchResult.mensagemSemResultado
     });
   } catch (error) {
     if (error instanceof UnauthorizedError) return response.status(401).json({ error: error.message });

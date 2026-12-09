@@ -127,17 +127,32 @@ export async function loadActiveItem(itemId: string): Promise<InventoryItem | nu
   return { id: snapshot.id, ...snapshot.data() } as InventoryItem;
 }
 
+export type WarehouseSearchItem = {
+  codigo: string;
+  quantidadeExportada: number | null;
+  variacao: number | null;
+  quantidadeAtual: number | null;
+  duplicado: boolean;
+  colunas: { nome: string; valor: string }[];
+  quantidadeInvalidaLinha: number | null;
+  linhasAjustesInvalidas: number[];
+};
+
+export type MovableWarehouseItem = Omit<WarehouseSearchItem,
+  'quantidadeExportada' | 'variacao' | 'quantidadeAtual' | 'quantidadeInvalidaLinha' | 'linhasAjustesInvalidas'> & {
+  quantidadeExportada: number;
+  variacao: number;
+  quantidadeAtual: number;
+  quantidadeInvalidaLinha: null;
+  linhasAjustesInvalidas: [];
+};
+
 export type WarehouseSearchResult = {
   dataExportacao: string | null;
   avisos: string[];
-  itens: {
-    codigo: string;
-    quantidadeExportada: number;
-    variacao: number;
-    quantidadeAtual: number;
-    duplicado: boolean;
-    colunas: { nome: string; valor: string }[];
-  }[];
+  itens: WarehouseSearchItem[];
+  totalItens: number;
+  mensagemSemResultado: string | null;
 };
 
 export async function searchAlmoxarifado(search: string, signal: AbortSignal): Promise<WarehouseSearchResult> {
@@ -172,7 +187,7 @@ type AlmoxAiItemResult = {
   situacao: 'Disponível' | 'Baixo' | 'Zerado' | 'Negativo';
   quantidade: number;
   fotos: { indice: number; origem: 'foto' | 'cache'; evidencia: string | null; lidoEm: string | null }[];
-  item: WarehouseSearchResult['itens'][number];
+  item: MovableWarehouseItem;
 };
 
 type SiteAiItemResult = {
@@ -200,6 +215,92 @@ export type AlmoxAiSearchResult = {
   avisos?: string[];
   resultados?: (AlmoxAiItemResult | SiteAiItemResult)[];
 };
+
+export type WarehouseDiagnosis = {
+  exportacao: {
+    existe: 'sim' | 'não';
+    linhasLidas: number;
+    a1: string;
+    b1Bruta: string;
+    b1Reconhecida: string | null;
+    cabecalhosLinha3: string[];
+    colunaCodigo: string | null;
+    colunaQuantidade: string | null;
+    linhasComCodigo: number;
+    linhasComQuantidadeInvalida: { linha: number; codigo: string; valorBruto: string }[];
+    codigosDuplicados: string[];
+  };
+  ajustes: {
+    linhasLidas: number;
+    linhasComDataInvalida: number[];
+    linhasComVariacaoInvalida: number[];
+  };
+  sinonimos: { linhas: number; cabecalhos: string[] };
+  conclusoes: string[];
+};
+
+export type GeminiStatus = {
+  estado: 'ativo' | 'atencao' | 'erro' | 'desligado';
+  titulo: string;
+  motivo?: string | null;
+  modelo?: string | null;
+  usoHoje?: number | null;
+  limiteDia?: number;
+  ultimoResultado?: { quando: string; ok: boolean; motivo: string | null } | null;
+  verificadoEm?: string;
+};
+
+async function authenticatedGeminiStatusRequest(path: string, method: 'GET' | 'POST', signal?: AbortSignal) {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar o status do Gemini.');
+  let idToken = await currentUser.getIdToken();
+  const request = () => fetch(path, {
+    method,
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal
+  });
+  let response = await request();
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await request();
+  }
+  const body = await response.json() as GeminiStatus & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível consultar o status do Gemini.');
+  return body;
+}
+
+export async function getGeminiStatus(signal?: AbortSignal) {
+  return authenticatedGeminiStatusRequest('/api/ai/status', 'GET', signal);
+}
+
+export async function testGeminiStatus(signal?: AbortSignal) {
+  return authenticatedGeminiStatusRequest('/api/ai/status/test', 'POST', signal) as Promise<
+    GeminiStatus & { ok: boolean; chamadaReal?: boolean; quando?: string }
+  >;
+}
+
+export async function diagnoseAlmoxarifado(signal?: AbortSignal): Promise<WarehouseDiagnosis> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar o diagnóstico.');
+
+  let idToken = await currentUser.getIdToken();
+  let response = await fetch('/api/almox/diagnostico', {
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal
+  });
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await fetch('/api/almox/diagnostico', {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal
+    });
+  }
+  const body = await response.json() as WarehouseDiagnosis & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível gerar o diagnóstico do almoxarifado.');
+  return body;
+}
 
 export async function searchAlmoxarifadoWithAi(query: string, signal: AbortSignal): Promise<AlmoxAiSearchResult> {
   const { auth } = getFirebaseServices();

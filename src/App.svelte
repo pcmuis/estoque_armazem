@@ -10,16 +10,16 @@
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
     deleteItem, deleteStoredImages, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement,
-    recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, uploadLegacyImage, uploadOptimizedImage
+    diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
-  import { AlmoxApiError, type AlmoxAiSearchResult, type WarehouseSearchResult } from './lib/api';
+  import { AlmoxApiError, type AlmoxAiSearchResult, type GeminiStatus, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
 
   type UserRole = 'admin' | 'employee' | null;
   type Page = 'overview' | 'items' | 'employees' | 'movements';
   type AlmoxMovementType = 'retirada' | 'entrada';
   type AlmoxMovementCard = {
-    item: WarehouseSearchResult['itens'][number];
+    item: MovableWarehouseItem;
     nome: string;
     tipo: AlmoxMovementType;
     chave: string;
@@ -62,6 +62,16 @@
   let warehouseAiCooldownTimer: ReturnType<typeof setTimeout> | null = null;
   let warehouseAiCooldownUntil = $state(0);
   let warehouseAiDisabledReason = $state<AlmoxAiSearchResult['fallbackReason']>(null);
+  let warehouseDiagnosis = $state<WarehouseDiagnosis | null>(null);
+  let warehouseDiagnosisLoading = $state(false);
+  let warehouseDiagnosisError = $state('');
+  let geminiStatus = $state<GeminiStatus | null>(null);
+  let geminiStatusUnavailable = $state(false);
+  let geminiStatusOpen = $state(false);
+  let geminiStatusLoading = $state(false);
+  let geminiTestBusy = $state(false);
+  let geminiTestMessage = $state('');
+  let geminiStatusAbortController: AbortController | null = null;
   let almoxMovementCard = $state<AlmoxMovementCard | null>(null);
   let almoxMovementQuantity = $state(1);
   let almoxMovementDate = $state('');
@@ -121,6 +131,10 @@
     user = currentUser;
     userRole = null;
     employee = null;
+    geminiStatusAbortController?.abort();
+    geminiStatus = null;
+    geminiStatusUnavailable = false;
+    geminiStatusOpen = false;
     if (!currentUser) {
       userRole = null;
       employee = null;
@@ -146,6 +160,7 @@
     try {
       userRole = profile.role;
       employee = profile.role === 'employee' ? profile.employee : null;
+      void refreshGeminiStatus();
       if (employee?.canAdd && !employee.canWithdraw) movementType = 'entry';
       else if (employee?.canWithdraw) movementType = 'withdrawal';
       await refreshItems();
@@ -157,9 +172,19 @@
     }
     });
     window.addEventListener('popstate', handleBrowserBack);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible' && userRole) void refreshGeminiStatus();
+    };
+    const statusInterval = window.setInterval(() => {
+      if (userRole) void refreshGeminiStatus();
+    }, 60_000);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
       unsubscribe();
       window.removeEventListener('popstate', handleBrowserBack);
+      window.clearInterval(statusInterval);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+      geminiStatusAbortController?.abort();
     };
   });
 
@@ -209,12 +234,16 @@
       warehouseSearch = null;
       warehouseLoading = false;
       warehouseError = '';
+      warehouseDiagnosis = null;
+      warehouseDiagnosisError = '';
       return;
     }
 
     warehouseSearch = null;
     warehouseLoading = false;
     warehouseError = '';
+    warehouseDiagnosis = null;
+    warehouseDiagnosisError = '';
     const controller = new AbortController();
     warehouseAbortController?.abort();
     warehouseAbortController = controller;
@@ -326,7 +355,13 @@
     return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   }
 
-  function openAlmoxMovement(item: WarehouseSearchResult['itens'][number], nome: string, tipo: AlmoxMovementType, quantidade = 1) {
+  function canMoveWarehouseItem(item: WarehouseSearchItem): item is MovableWarehouseItem {
+    return item.quantidadeExportada !== null && item.variacao !== null &&
+      item.quantidadeAtual !== null && item.quantidadeInvalidaLinha === null &&
+      item.linhasAjustesInvalidas.length === 0;
+  }
+
+  function openAlmoxMovement(item: MovableWarehouseItem, nome: string, tipo: AlmoxMovementType, quantidade = 1) {
     almoxMovementCard = { item, nome, tipo, chave: crypto.randomUUID() };
     almoxMovementQuantity = quantidade;
     almoxMovementDate = localDateTimeValue();
@@ -336,6 +371,89 @@
     almoxMovementConfirmation = null;
     almoxConfirmedNegative = false;
     almoxConfirmedOldDate = false;
+  }
+
+  async function showWarehouseDiagnosis() {
+    if (userRole !== 'admin' || warehouseDiagnosisLoading) return;
+    warehouseDiagnosisLoading = true;
+    warehouseDiagnosisError = '';
+    try {
+      warehouseDiagnosis = await diagnoseAlmoxarifado();
+    } catch (error) {
+      warehouseDiagnosisError = error instanceof Error ? error.message : 'Não foi possível gerar o diagnóstico do almoxarifado.';
+    } finally {
+      warehouseDiagnosisLoading = false;
+    }
+  }
+
+  async function refreshGeminiStatus() {
+    if (!user || !userRole || geminiStatusLoading) return;
+    geminiStatusAbortController?.abort();
+    const controller = new AbortController();
+    geminiStatusAbortController = controller;
+    geminiStatusLoading = true;
+    try {
+      geminiStatus = await getGeminiStatus(controller.signal);
+      geminiStatusUnavailable = false;
+      geminiTestMessage = '';
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        console.warn('Gemini status is unavailable:', error);
+        geminiStatus = null;
+        geminiStatusUnavailable = true;
+      }
+    } finally {
+      if (geminiStatusAbortController === controller) {
+        geminiStatusLoading = false;
+        geminiStatusAbortController = null;
+      }
+    }
+  }
+
+  async function runGeminiStatusTest() {
+    if (userRole !== 'admin' || geminiTestBusy) return;
+    geminiTestBusy = true;
+    geminiTestMessage = '';
+    try {
+      const result = await testGeminiStatus();
+      const when = result.quando ?? new Date().toISOString();
+      const usage = result.usoHoje ?? 0;
+      const limit = result.limiteDia ?? geminiStatus?.limiteDia ?? 0;
+      const state = !result.ok
+        ? 'erro'
+        : limit > 0 && usage >= limit
+          ? 'erro'
+          : limit > 0 && usage >= limit * 0.8
+            ? 'atencao'
+            : 'ativo';
+      geminiStatus = {
+        estado: state,
+        titulo: state === 'ativo' ? 'Gemini ativo' :
+          state === 'atencao' ? 'Gemini perto do limite' :
+            'Gemini com erro',
+        motivo: result.motivo,
+        modelo: result.modelo ?? geminiStatus?.modelo ?? null,
+        usoHoje: usage,
+        limiteDia: limit,
+        ultimoResultado: result.chamadaReal === false
+          ? geminiStatus?.ultimoResultado ?? null
+          : { quando: when, ok: result.ok, motivo: result.motivo ?? null },
+        verificadoEm: when
+      };
+      geminiStatusUnavailable = false;
+      geminiTestMessage = result.chamadaReal === false
+        ? `Teste não enviado: ${result.motivo ?? 'cota diária esgotada'}.`
+        : result.ok ? 'Teste concluído: Gemini respondeu.' : result.motivo ?? 'O teste do Gemini falhou.';
+    } catch (error) {
+      geminiTestMessage = error instanceof Error ? error.message : 'Não foi possível testar o Gemini.';
+    } finally {
+      geminiTestBusy = false;
+    }
+  }
+
+  function formatGeminiStatusDate(value: string | undefined) {
+    if (!value || !Number.isFinite(Date.parse(value))) return 'Ainda não verificado';
+    return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value));
   }
 
   function openAiSiteMovement(item: InventoryItem, intent: 'retirar' | 'entrada', quantity = 1) {
@@ -431,7 +549,13 @@
       const item = result.resultados[0];
       if (!item) return;
       if (warehouseSearch) warehouseSearch = { ...warehouseSearch, dataExportacao: result.dataExportacao ?? null };
-      else warehouseSearch = { dataExportacao: result.dataExportacao ?? null, avisos: result.avisos ?? [], itens: [] };
+      else warehouseSearch = {
+        dataExportacao: result.dataExportacao ?? null,
+        avisos: result.avisos ?? [],
+        itens: [],
+        totalItens: 0,
+        mensagemSemResultado: null
+      };
       if (item.fonte === 'almox') {
         openAlmoxMovement(item.item, item.nome, result.intencao === 'retirar' ? 'retirada' : 'entrada', result.quantidadeSugerida ?? 1);
       } else {
@@ -495,7 +619,7 @@
     if (warehouseSearch) {
       warehouseSearch = {
         ...warehouseSearch,
-        itens: warehouseSearch.itens.map((item) => item.codigo === codigo
+        itens: warehouseSearch.itens.map((item) => item.codigo === codigo && item.quantidadeExportada !== null
           ? {
               ...item,
               quantidadeAtual,
@@ -1339,6 +1463,70 @@
   </div>
 {/if}
 
+{#snippet WarehouseDiagnosisPanel()}
+  <button type="button" class="quiet-button" onclick={showWarehouseDiagnosis} disabled={warehouseDiagnosisLoading}>
+    {warehouseDiagnosisLoading ? 'Verificando planilha...' : 'Ver diagnóstico'}
+  </button>
+  {#if warehouseDiagnosisError}<p class="warehouse-error" role="alert">{warehouseDiagnosisError}</p>{/if}
+  {#if warehouseDiagnosis}
+    {#if warehouseDiagnosis.conclusoes.length}
+      <ul class="warehouse-diagnosis">
+        {#each warehouseDiagnosis.conclusoes as conclusion}<li>{conclusion}</li>{/each}
+      </ul>
+    {:else}
+      <p class="warehouse-calculation">Nenhum problema identificado no diagnóstico da planilha.</p>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet WarehouseSimpleItems(results: WarehouseSearchItem[])}
+  <div class="warehouse-results">
+    {#each results as item}
+      {@const itemName = item.colunas.find((column) => normalize(column.nome) === 'nome')?.valor || item.codigo}
+      <article class="warehouse-card">
+        <div class="warehouse-item-heading">
+          <div><h3>{itemName}</h3><span>{item.codigo}</span></div>
+          {#if item.duplicado}<span class="warehouse-duplicate">Código duplicado</span>{/if}
+        </div>
+        {#if item.quantidadeInvalidaLinha !== null}
+          <p class="warehouse-error">Quantidade inválida (linha {item.quantidadeInvalidaLinha})</p>
+        {:else if item.quantidadeAtual === null}
+          {#if item.linhasAjustesInvalidas.length}
+            <p class="warehouse-warning">Atual incerta: confira a linha {item.linhasAjustesInvalidas[0]} de Ajustes</p>
+          {:else}
+            <p class="warehouse-warning">Atual incerta: confira a data da exportação e os Ajustes.</p>
+          {/if}
+        {:else}
+          <strong class="warehouse-quantity" class:warehouse-negative={item.quantidadeAtual < 0}>
+            {#if item.quantidadeAtual === 0}Zerado{:else}{formatWarehouseQuantity(item.quantidadeAtual)}{/if}
+          </strong>
+          {#if item.quantidadeAtual < 0}<p class="warehouse-negative-notice">Negativo: confira a planilha</p>{/if}
+        {/if}
+        {#if item.linhasAjustesInvalidas.length && item.quantidadeInvalidaLinha !== null}
+          <p class="warehouse-warning">Atual incerta: confira a linha {item.linhasAjustesInvalidas[0]} de Ajustes</p>
+        {/if}
+        {#if item.quantidadeExportada !== null && item.variacao !== null && item.quantidadeAtual !== null}
+          <p class="warehouse-calculation">
+            Exportação de {warehouseSearch?.dataExportacao ? formatWarehouseDate(warehouseSearch.dataExportacao) : 'data inválida'}: {formatWarehouseQuantity(item.quantidadeExportada)}
+            · Lançamentos desde então: {formatWarehouseVariation(item.variacao)}
+            · Atual: {formatWarehouseQuantity(item.quantidadeAtual)}
+          </p>
+        {/if}
+        {#if canMoveWarehouseItem(item)}
+          <div class="warehouse-movement-actions">
+            {#if userRole === 'admin' || employee?.canWithdraw}
+              <button class="quiet-button" onclick={() => openAlmoxMovement(item, itemName, 'retirada')}>Retirar</button>
+            {/if}
+            {#if userRole === 'admin' || employee?.canAdd}
+              <button class="primary-action" onclick={() => openAlmoxMovement(item, itemName, 'entrada')}>Entrada</button>
+            {/if}
+          </div>
+        {/if}
+      </article>
+    {/each}
+  </div>
+{/snippet}
+
 {#snippet WarehouseSearchResults()}
   {#if search.trim()}
     <section class="warehouse-search-section" aria-live="polite">
@@ -1363,14 +1551,8 @@
         {#each warehouseAiSearch.avisos ?? [] as warning}
           <p class="warehouse-warning">{warning}</p>
         {/each}
-        {#if warehouseAiSearch.notFound}
-          <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
-          <p class="warehouse-empty">Nenhum resultado no almoxarifado.</p>
-          <div class="inventory-section-heading"><h2>Site</h2></div>
-          <p class="warehouse-empty">Nenhum resultado no site.</p>
-        {:else}
-          <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
-          {#if warehouseResults.length}
+        <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
+        {#if warehouseResults.length}
             <div class="warehouse-results">
               {#each warehouseResults as item}
                 <article class="warehouse-card">
@@ -1396,11 +1578,19 @@
                 </article>
               {/each}
             </div>
+        {:else}
+          <p class="warehouse-warning">A IA não encontrou itens do almoxarifado; resultados da busca normal.</p>
+          {#if warehouseSearch?.itens.length}
+            {@render WarehouseSimpleItems(warehouseSearch.itens)}
+          {:else if userRole === 'admin'}
+            <p class="warehouse-empty">{warehouseSearch?.mensagemSemResultado ?? 'Nenhum resultado no almoxarifado.'}</p>
+            {@render WarehouseDiagnosisPanel()}
           {:else}
-            <p class="warehouse-empty">Nenhum resultado no almoxarifado.</p>
+            <p class="warehouse-empty">Nenhum item encontrado no almoxarifado. Se a planilha foi atualizada hoje, avise o administrador.</p>
           {/if}
-          <div class="inventory-section-heading"><h2>Site</h2></div>
-          {#if siteResults.length}
+        {/if}
+        <div class="inventory-section-heading"><h2>Site</h2></div>
+        {#if siteResults.length}
             <div class="warehouse-results">
               {#each siteResults as item}
                 {@const inventoryItem = findSiteInventoryItem(item.id)}
@@ -1438,52 +1628,33 @@
                 </article>
               {/each}
             </div>
-          {:else}
-            <p class="warehouse-empty">Nenhum resultado no site.</p>
-          {/if}
+        {:else}
+          <p class="warehouse-empty">Nenhum resultado no site.</p>
         {/if}
       {:else if warehouseSearch}
-        {#if !warehouseSearch.dataExportacao}
-          <p class="warehouse-warning">A data de exportação está vazia ou inválida; não foi possível calcular lançamentos desde a exportação.</p>
-        {/if}
-        {#each warehouseSearch.avisos.filter((warning) => warehouseSearch?.dataExportacao || !warning.includes('data de exportação')) as warning}
+        {#each warehouseSearch.avisos as warning}
           <p class="warehouse-warning">{warning}</p>
         {/each}
         {#if warehouseSearch.itens.length}
-          <div class="warehouse-results">
-            {#each warehouseSearch.itens as item}
-              {@const itemName = item.colunas.find((column) => normalize(column.nome) === 'nome')?.valor || item.codigo}
-              <article class="warehouse-card">
-                <div class="warehouse-item-heading">
-                  <div><h3>{itemName}</h3><span>{item.codigo}</span></div>
-                  {#if item.duplicado}<span class="warehouse-duplicate">Código duplicado</span>{/if}
-                </div>
-                <strong class="warehouse-quantity" class:warehouse-negative={item.quantidadeAtual < 0}>
-                  {#if item.quantidadeAtual === 0}Zerado{:else}{formatWarehouseQuantity(item.quantidadeAtual)}{/if}
-                </strong>
-                {#if item.quantidadeAtual < 0}<p class="warehouse-negative-notice">Negativo: confira a planilha</p>{/if}
-                <p class="warehouse-calculation">
-                  Exportação de {warehouseSearch.dataExportacao ? formatWarehouseDate(warehouseSearch.dataExportacao) : 'data inválida'}: {formatWarehouseQuantity(item.quantidadeExportada)}
-                  · Lançamentos desde então: {formatWarehouseVariation(item.variacao)}
-                  · Atual: {formatWarehouseQuantity(item.quantidadeAtual)}
-                </p>
-                <div class="warehouse-movement-actions">
-                  {#if userRole === 'admin' || employee?.canWithdraw}
-                    <button type="button" class="quiet-button" onclick={() => openAlmoxMovement(item, itemName, 'retirada')}>Retirar</button>
-                  {/if}
-                  {#if userRole === 'admin' || employee?.canAdd}
-                    <button type="button" class="primary-action" onclick={() => openAlmoxMovement(item, itemName, 'entrada')}>Entrada</button>
-                  {/if}
-                </div>
-              </article>
-            {/each}
-          </div>
+          {@render WarehouseSimpleItems(warehouseSearch.itens)}
         {:else if !warehouseLoading && !warehouseError}
-          <p class="warehouse-empty">Nenhum item no almoxarifado</p>
+          {#if userRole === 'admin'}
+            <p class="warehouse-empty">{warehouseSearch.mensagemSemResultado ?? 'Nenhum resultado no almoxarifado.'}</p>
+            {@render WarehouseDiagnosisPanel()}
+          {:else}
+            <p class="warehouse-empty">Nenhum item encontrado no almoxarifado. Se a planilha foi atualizada hoje, avise o administrador.</p>
+          {/if}
         {/if}
       {/if}
       {#if warehouseLoading}<p class="warehouse-loading">Buscando no almoxarifado...</p>{/if}
-      {#if warehouseError}<p class="warehouse-error" role="alert">Não foi possível consultar o almoxarifado: {warehouseError}</p>{/if}
+      {#if warehouseError}
+        {#if userRole === 'admin'}
+          <p class="warehouse-error" role="alert">Não foi possível consultar o almoxarifado: {warehouseError}</p>
+          {@render WarehouseDiagnosisPanel()}
+        {:else}
+          <p class="warehouse-empty">Nenhum item encontrado no almoxarifado. Se a planilha foi atualizada hoje, avise o administrador.</p>
+        {/if}
+      {/if}
     </section>
   {/if}
 {/snippet}
@@ -1491,3 +1662,47 @@
 {#snippet MovementList(entries: StockMovement[])}
   <div class="movement-list">{#each entries as movement (movement.id)}<article class="movement-row"><span class="movement-icon" class:movement-in={movement.movementType === 'entry' || movement.movementType === 'item_created'}>{#if movement.movementType === 'entry'}<PackagePlus size={18} />{:else if movement.movementType === 'withdrawal'}<ArrowDownLeft size={18} />{:else if movement.movementType === 'item_created'}<PackagePlus size={18} />{:else}<Trash2 size={18} />{/if}</span><div class="movement-copy"><strong>{movement.itemNameSnapshot}</strong><span>{movement.employeeNameSnapshot} · {movement.matriculaSnapshot} · {movement.itemCode}</span><small>{movement.reason || movementLabel(movement.movementType)} · {formatDate(movement.createdAt?.seconds)}</small></div><div class="movement-quantity" class:entry-quantity={movement.movementType === 'entry' || movement.movementType === 'item_created'}>{#if movement.movementType === 'entry' || movement.movementType === 'withdrawal'}<strong>{movement.movementType === 'entry' ? '+' : '−'}{movement.quantity}</strong><small>{movement.quantityBefore} → {movement.quantityAfter}</small>{:else}<strong>{movement.movementType === 'item_created' ? 'CADASTRADO' : 'EXCLUÍDO'}</strong><small>Saldo: {movement.quantity} {movement.unitSnapshot ?? ''}</small>{/if}</div></article>{/each}</div>
 {/snippet}
+
+{#if user && userRole}
+  <div class="gemini-status-dock">
+    {#if geminiStatusOpen}
+      <section class="gemini-status-panel" aria-label="Status do Gemini">
+        <header><strong>{geminiStatusUnavailable ? 'Status indisponível' : geminiStatus?.titulo ?? 'Verificando Gemini...'}</strong><button type="button" aria-label="Fechar status" onclick={() => { geminiStatusOpen = false; }}><X size={16} /></button></header>
+        {#if geminiStatusUnavailable}
+          <p>Não foi possível consultar o status do Gemini.</p>
+        {:else if geminiStatus}
+          {#if geminiStatus.motivo}<p>{geminiStatus.motivo}</p>{/if}
+          {#if userRole === 'admin'}
+            <dl>
+              <div><dt>Modelo</dt><dd>{geminiStatus.modelo ?? 'Não configurado'}</dd></div>
+              <div><dt>Uso hoje</dt><dd>{geminiStatus.usoHoje ?? '—'} / {geminiStatus.limiteDia ?? '—'}</dd></div>
+              <div><dt>Último resultado</dt><dd>{geminiStatus.ultimoResultado ? geminiStatus.ultimoResultado.ok ? 'Sucesso' : geminiStatus.ultimoResultado.motivo ?? 'Falhou' : 'Sem chamadas registradas'}</dd></div>
+              <div><dt>Última chamada</dt><dd>{formatGeminiStatusDate(geminiStatus.ultimoResultado?.quando)}</dd></div>
+              <div><dt>Verificado</dt><dd>{formatGeminiStatusDate(geminiStatus.verificadoEm)}</dd></div>
+            </dl>
+            {#if geminiTestMessage}<p class="gemini-test-message" role="status">{geminiTestMessage}</p>{/if}
+            <button type="button" class="primary-action" onclick={runGeminiStatusTest} disabled={geminiTestBusy || geminiStatus.estado === 'desligado'}>
+              {geminiTestBusy ? 'Testando...' : 'Testar agora'}
+            </button>
+          {/if}
+        {:else}
+          <p>{geminiStatusLoading ? 'Verificando status...' : 'Status indisponível'}</p>
+        {/if}
+      </section>
+    {/if}
+    <button
+      type="button"
+      class="gemini-status-trigger"
+      class:gemini-status--ativo={geminiStatus?.estado === 'ativo'}
+      class:gemini-status--atencao={geminiStatus?.estado === 'atencao'}
+      class:gemini-status--erro={geminiStatus?.estado === 'erro'}
+      class:gemini-status--desligado={!geminiStatus || geminiStatus.estado === 'desligado' || geminiStatusUnavailable}
+      aria-expanded={geminiStatusOpen}
+      aria-label={geminiStatusUnavailable ? 'Gemini, status indisponível' : `Gemini, ${geminiStatus?.titulo ?? 'verificando status'}`}
+      onclick={() => { geminiStatusOpen = !geminiStatusOpen; }}
+    >
+      <span class="gemini-status-dot"></span>
+      <span>Gemini</span>
+    </button>
+  </div>
+{/if}

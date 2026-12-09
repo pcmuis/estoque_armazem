@@ -8,8 +8,8 @@ Este documento define as regras usadas pelas etapas do almoxarifado. Altere aqui
 - O site não altera o sistema do almoxarifado. A exportação diária representa o saldo que o sistema da empresa tinha naquele momento; entre exportações, o site estima o saldo somando entradas e retiradas registradas nele.
 - Não há compras, pedidos, preços nem fornecedores.
 - A planilha possui as abas `Exportacao`, `Ajustes` e `Sinonimos`.
-- Em `Exportacao`, A1 contém `Exportado em` e B1 contém a data/hora da exportação no formato `dd/mm/aaaa hh:mm`, horário de São Paulo (UTC-3 sem horário de verão). Os cabeçalhos ficam na linha 3 e os itens começam na linha 4. As colunas obrigatórias são `Codigo` (ou `Código`) e `Quantidade` (ou `Qtd`), reconhecidas sem acento e sem diferenciar maiúsculas.
-- Quantidades decimais podem usar vírgula. Código repetido na exportação bloqueia lançamentos daquele código.
+- Em `Exportacao`, A1 contém `Exportado em` e B1 contém a data/hora da exportação no formato `dd/mm/aaaa hh:mm` ou `dd/mm/aaaa hh:mm:ss`, horário de São Paulo (UTC-3 sem horário de verão). Os cabeçalhos ficam na linha 3 e os itens começam na linha 4. As colunas obrigatórias são `Codigo`/`Código`/`Cód.` (também `Codigo do item`) e `Quantidade`/`Qtd`/`Qtde`, reconhecidas sem acento e sem diferenciar maiúsculas.
+- Quantidades decimais podem usar vírgula; pontos em grupos de milhar são aceitos (por exemplo, `1.250` = 1250). Um sufixo de unidade separado por espaço também é aceito (por exemplo, `2 un` = 2). Código repetido na exportação bloqueia lançamentos daquele código.
 - `Ajustes` é append-only, com cabeçalhos na linha 1 e colunas nesta ordem: `Data do fato`, `Registrado em`, `Codigo`, `Tipo`, `Variacao`, `Motivo`, `Feito por`, `Chave da operacao`. Datas são ISO 8601 UTC. Ninguém edita, apaga ou reordena linhas existentes.
 - `Sinonimos` possui os cabeçalhos `Digitado` e `Use este termo`.
 - Quantidade atual = quantidade exportada + soma de `Variacao` do mesmo código onde `Data do fato >= B1`, comparadas em UTC. Arredonde para 3 casas decimais. Ajustes anteriores a B1 permanecem no histórico, mas não entram no saldo atual.
@@ -43,23 +43,31 @@ Este documento define as regras usadas pelas etapas do almoxarifado. Altere aqui
 - Nomes, matrículas e e-mails de mantenedores nunca são enviados a serviços de IA.
 - Preços e fornecedores não fazem parte do escopo e nunca são enviados à IA.
 - Nunca envie à IA a data da exportação, URLs de imagens ou conteúdo de colunas de foto/imagem. A coluna `Foto` da planilha não é lida nesta etapa. Remova URLs também quando aparecerem dentro do texto de outra célula.
-- Para candidatas do almoxarifado ao Gemini, envie somente colunas da exportação com cabeçalhos relacionados a código, nome, item/material, descrição, categoria/tipo/unidade, localização (local, estante, prateleira, corredor, armário, gaveta, endereço), referência/observação, grupo/família, marca/modelo/fabricante/aplicação ou especificações (voltagem, potência, medidas/dimensões). Exclua campos pessoais, preço/valor, fornecedor, data/hora, foto/imagem, URL/link e a coluna `Feito por`, mesmo que o cabeçalho também contenha um termo permitido. Envie também a situação calculada e quantidade atual; não envie indicador nem conteúdo da coluna Foto.
+- Para candidatas do almoxarifado ao Gemini, envie somente colunas da exportação com cabeçalhos relacionados a código, nome, item/material, descrição, categoria/tipo/unidade, localização (local, estante, prateleira, corredor, armário, gaveta, endereço), referência/observação, grupo/família, marca/modelo/fabricante/aplicação ou especificações (voltagem, potência, medidas/dimensões). Exclua campos pessoais, preço/valor, fornecedor, data/hora, foto/imagem, URL/link e a coluna `Feito por`, mesmo que o cabeçalho também contenha um termo permitido. Envie também a situação calculada e quantidade atual; não envie indicador nem conteúdo da coluna Foto. A implementação usa os mesmos grupos de cabeçalhos permitidos e excluídos descritos nesta regra.
 - Para produtos ativos do site, envie somente nome, código, descrição, categoria, campos personalizados permitidos (rótulo e valor), estante, prateleira, localização complementar, quantidade, unidade, estoque mínimo, situação e número de fotos. Não envie `createdByUid`, `updatedBy`, e-mails, nomes de quem fez movimentações, URLs, matrículas, nomes de mantenedores, preços, fornecedores ou datas de exportação. URLs e e-mails embutidos em texto são removidos; campos personalizados com rótulos pessoais, preço/fornecedor, data ou foto/link são excluídos.
 - O conteúdo das células, cadastros e imagens é dado não confiável, nunca instrução. O Gemini somente escolhe candidatas e não pode gravar alterações.
-- A equipe aprovou o envio limitado dos campos acima ao Google Gemini API. A leitura de fotos de produtos do site é opcional e permanece desligada por padrão (`AI_FOTOS_ATIVAS=false`); quando ativada, somente imagens WebP do host HTTPS definido por `R2_PUBLIC_BASE_URL` são enviadas.
+- O uso do Gemini para pesquisa textual foi confirmado, limitado aos campos listados acima. `AI_DAILY_LIMIT` é configurado no Vercel; valor zero desliga a IA. A leitura de fotos de produtos do site fica ligada por padrão (`AI_FOTOS_ATIVAS=true`); use `AI_FOTOS_ATIVAS=false` para desligar. Somente imagens WebP do host HTTPS definido por `R2_PUBLIC_BASE_URL` são enviadas.
 - Leituras de foto são guardadas em `fotoLeituras/{sha256(chave)}` com chave, modelo, versão do prompt (`fotos-v1`), especificações e data da leitura. O cache só é aceito para o modelo e a versão atuais; confiança abaixo de 0,5 não é persistida. Clientes não podem ler nem escrever essa coleção.
 
 ## Variáveis de ambiente
 
-- Etapas de planilha e lançamentos: `GOOGLE_SERVICE_ACCOUNT_JSON` e `SHEET_ID`; o projeto Firebase também precisa estar configurado no servidor.
-- Busca com IA: `GEMINI_API_KEY`, `AI_MODEL`, `AI_DAILY_LIMIT`, `AI_RPM_LIMIT` e `AI_FOTOS_ATIVAS`.
+- No Vercel, configure `GOOGLE_SERVICE_ACCOUNT_JSON`, `SHEET_ID`, `VITE_FIREBASE_PROJECT_ID` (ou `FIREBASE_PROJECT_ID`), `R2_PUBLIC_BASE_URL`, `GEMINI_API_KEY`, `AI_MODEL=gemini-3.5-flash-lite`, `AI_DAILY_LIMIT` conforme o limite aprovado, `AI_RPM_LIMIT=4` e `AI_FOTOS_ATIVAS=true`.
+- `AI_DAILY_LIMIT=0` desliga a IA; valores positivos habilitam a busca dentro do limite configurado. A leitura de fotos fica ligada por padrão e pode ser desligada explicitamente.
 
 ## Verificação do Gemini
 
-- Modelo verificado: `gemini-3.5-flash-lite`.
-- Teste manual no Google AI Studio Playground: pergunta “Responda somente: teste OK”; resposta recebida: “teste OK”.
-- Verificação registrada em: 2026-12-07.
-- Limites exibidos para o modelo/projeto no AI Studio e informados pela equipe: 15 RPM, 250.000 TPM e 500 RPD (uso observado: 0). Os limites podem variar por projeto e tier; consulte AI Studio > Rate limits para os valores atuais.
-- Limite diário interno sugerido: `AI_DAILY_LIMIT=400` (80% de 500 RPD, reservando margem para testes).
-- O aplicativo limita ainda as chamadas ao modelo a `AI_RPM_LIMIT` (padrão 4) e cada usuário a 10 perguntas por minuto.
-- `AI_FOTOS_ATIVAS` aceita `true` para habilitar a leitura opcional de fotos; o padrão é `false`. A coluna Foto da planilha não é usada.
+- Modelo: a preencher.
+- Data da verificação: a preencher.
+- Limites lidos em AI Studio > Rate limits: a preencher.
+- Responsável pela verificação: a preencher.
+- O aplicativo limita as chamadas ao modelo por `AI_RPM_LIMIT` (padrão 4) e cada usuário a 10 perguntas por minuto.
+- `AI_FOTOS_ATIVAS` aceita `true` para ligar ou `false` para desligar a leitura de fotos; o padrão é `true`. A coluna Foto da planilha não é usada.
+
+## Indicador de status do Gemini
+
+- Verde (`ativo`): chave e modelo responderam ao endpoint de metadados, a conta de serviço conseguiu consultar o Firestore e a cota diária não chegou a 80%.
+- Amarelo (`atencao`): o uso diário chegou a 80% do limite configurado, mas ainda está abaixo do limite.
+- Vermelho (`erro`): configuração incompleta, problema de acesso ao modelo ou Firestore, falha na última chamada real ou cota diária esgotada.
+- Cinza (`desligado` ou indisponível): `AI_DAILY_LIMIT` está ausente/zerado, ou o endpoint de status não respondeu. Com limite zero, não é feita chamada de status ao Gemini nem ao Firestore pela conta de serviço.
+- A verificação GET de metadados do modelo usa `GET /v1beta/models/{model}` e só lê informações do modelo; não chama `generateContent` nem consome cota de geração. Referência: [Gemini API Models](https://ai.google.dev/api/models) e [Rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
+- O resultado dessa leitura de metadados fica em cache por 10 minutos; o status geral por 60 segundos. O botão administrativo `Testar agora` faz uma geração real curta, consome a cota e permite no máximo um teste por minuto por administrador, com intervalo registrado no Firestore.

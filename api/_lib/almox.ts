@@ -1,4 +1,12 @@
-import { normalize, parseExportDate, parseSheetNumber, sumAdjustmentsSince, type SheetColumn } from './almox-data.js';
+import {
+  findWarehouseHeaderIndexes,
+  normalize,
+  parseExportDate,
+  parseSheetNumber,
+  sumAdjustmentsSince,
+  warehouseHeadersError,
+  type SheetColumn
+} from './almox-data.js';
 import { readGoogleSheetTab } from './google.js';
 
 const stopWords = new Set([
@@ -111,11 +119,12 @@ export async function buscarCandidatas(query: string): Promise<AlmoxCandidatesRe
   ]);
   const exportDate = parseExportDate(exportRows[0]?.[1]);
   const headers = exportRows[2] ?? [];
-  const normalizedHeaders = headers.map(normalize);
-  const codeIndex = normalizedHeaders.findIndex((header) => header === 'codigo');
-  const quantityIndex = normalizedHeaders.findIndex((header) => header === 'quantidade' || header === 'qtd');
-  if (codeIndex < 0) throw new Error('A coluna obrigatória Codigo (ou Código) não foi encontrada na aba Exportacao.');
-  if (quantityIndex < 0) throw new Error('A coluna obrigatória Quantidade (ou Qtd) não foi encontrada na aba Exportacao.');
+  const { codeIndex, quantityIndex } = findWarehouseHeaderIndexes(headers);
+  if (codeIndex < 0 || quantityIndex < 0) {
+    throw new Error(warehouseHeadersError(headers, codeIndex < 0 && quantityIndex < 0
+      ? 'ambas'
+      : codeIndex < 0 ? 'codigo' : 'quantidade'));
+  }
 
   const codeCounts = new Map<string, number>();
   for (const row of exportRows.slice(3)) {
@@ -130,6 +139,7 @@ export async function buscarCandidatas(query: string): Promise<AlmoxCandidatesRe
     : exportRows.slice(3);
 
   const candidates: AlmoxCandidate[] = [];
+  const invalidWarnings = new Set<string>();
   for (const row of matchingRows) {
     const codigo = row[codeIndex]?.trim() ?? '';
     if (!codigo) continue;
@@ -144,12 +154,21 @@ export async function buscarCandidatas(query: string): Promise<AlmoxCandidatesRe
       .map((column) => ({ ...column, valor: removeUrls(column.valor) }));
     const exportedQuantity = parseSheetNumber(row[quantityIndex]);
     if (exportedQuantity === null) {
-      throw new Error(`A quantidade do código ${codigo} na aba Exportacao não é um número válido.`);
+      invalidWarnings.add(`Quantidade inválida na Exportacao, linha ${exportRows.indexOf(row) + 1}, código ${codigo}; item fora do cálculo da IA.`);
+      continue;
     }
 
-    const variation = exportDate
-      ? sumAdjustmentsSince(adjustmentRows, codigo, exportDate)
-      : 0;
+    let variation = 0;
+    if (exportDate) {
+      try {
+        variation = sumAdjustmentsSince(adjustmentRows, codigo, exportDate);
+      } catch (error) {
+        invalidWarnings.add(error instanceof Error
+          ? `${error.message} O código ${codigo} foi excluído das candidatas da IA.`
+          : `Há um ajuste inválido para o código ${codigo}; ele foi excluído das candidatas da IA.`);
+        continue;
+      }
+    }
     const quantity = Math.round((exportedQuantity + variation) * 1000) / 1000;
     const situacao = getSituation(quantity);
     const score = scoreCandidate(terms, codigo, candidateText(columns), situacao);
@@ -181,8 +200,8 @@ export async function buscarCandidatas(query: string): Promise<AlmoxCandidatesRe
   const codeExact = exactCodeRows.length > 0
     ? ordered.find((candidate) => normalize(candidate.codigo) === normalize(query)) ?? null
     : null;
-  const warnings: string[] = [];
-  if (!exportDate) warnings.push('A data de exportação está vazia ou inválida.');
+  const warnings: string[] = [...invalidWarnings];
+  if (!exportDate) warnings.push(`A data de exportação está vazia ou inválida; valor lido em B1: "${exportRows[0]?.[1] ?? ''}".`);
   else if (Date.now() - exportDate.getTime() > 24 * 60 * 60 * 1000) warnings.push('A exportação tem mais de 24 horas.');
 
   return {

@@ -89,7 +89,11 @@ export default async function handler(request: VercelRequestLike, response: Verc
       try {
         const previousCode = previousOperation[2]?.trim();
         if (!previousCode) return send422(response, 'A operação existente não contém um código válido.');
-        const quantity = getExportQuantity(rows, previousCode);
+        const quantityResult = getExportQuantity(rows, previousCode);
+        if (quantityResult.quantidade === null) {
+          return send422(response, `Quantidade inválida na Exportacao, linha ${quantityResult.linha}.`);
+        }
+        const quantity = quantityResult.quantidade;
         const quantityNow = currentQuantity(quantity, adjustments, previousCode, exportDate);
         return response.status(200).json({ ok: true, duplicado: true, quantidadeAtual: quantityNow });
       } catch (error) {
@@ -106,7 +110,11 @@ export default async function handler(request: VercelRequestLike, response: Verc
 
     let exportQuantity: number;
     try {
-      exportQuantity = getExportQuantity(exportRows, codigo);
+      const quantityResult = getExportQuantity(exportRows, codigo);
+      if (quantityResult.quantidade === null) {
+        return send422(response, `Quantidade inválida na Exportacao, linha ${quantityResult.linha}.`);
+      }
+      exportQuantity = quantityResult.quantidade;
     } catch (error) {
       return send422(response, error instanceof Error ? error.message : 'Não foi possível validar o código na exportação.');
     }
