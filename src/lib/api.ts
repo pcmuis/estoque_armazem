@@ -120,6 +120,168 @@ export async function listItems(search: string, cursor?: QueryDocumentSnapshot) 
   return { items: snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InventoryItem), cursor: snapshot.docs.at(-1) };
 }
 
+export async function loadActiveItem(itemId: string): Promise<InventoryItem | null> {
+  const { db } = getFirebaseServices();
+  const snapshot = await getDoc(doc(db, 'items', itemId));
+  if (!snapshot.exists() || snapshot.get('active') !== true) return null;
+  return { id: snapshot.id, ...snapshot.data() } as InventoryItem;
+}
+
+export type WarehouseSearchResult = {
+  dataExportacao: string | null;
+  avisos: string[];
+  itens: {
+    codigo: string;
+    quantidadeExportada: number;
+    variacao: number;
+    quantidadeAtual: number;
+    duplicado: boolean;
+    colunas: { nome: string; valor: string }[];
+  }[];
+};
+
+export async function searchAlmoxarifado(search: string, signal: AbortSignal): Promise<WarehouseSearchResult> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar o almoxarifado.');
+
+  let idToken = await currentUser.getIdToken();
+  let response = await fetch(`/api/almox/buscar?q=${encodeURIComponent(search)}`, {
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal
+  });
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await fetch(`/api/almox/buscar?q=${encodeURIComponent(search)}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal
+    });
+  }
+
+  const body = await response.json() as WarehouseSearchResult & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível consultar o almoxarifado.');
+  return body;
+}
+
+type AlmoxAiItemResult = {
+  fonte: 'almox';
+  id: string;
+  codigo: string;
+  nome: string;
+  motivo: string;
+  situacao: 'Disponível' | 'Baixo' | 'Zerado' | 'Negativo';
+  quantidade: number;
+  fotos: { indice: number; origem: 'foto' | 'cache'; evidencia: string | null; lidoEm: string | null }[];
+  item: WarehouseSearchResult['itens'][number];
+};
+
+type SiteAiItemResult = {
+  fonte: 'site';
+  id: string;
+  codigo: string;
+  nome: string;
+  motivo: string;
+  situacao: 'Disponível' | 'Baixo' | 'Zerado' | 'Negativo';
+  quantidade: number;
+  unidade: string;
+  fotos: { indice: number; origem: 'foto' | 'cache'; evidencia: string | null; lidoEm: string | null }[];
+};
+
+export type AlmoxAiSearchResult = {
+  mode: 'ai' | 'fallback';
+  fallbackReason?: 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | 'disabled' | null;
+  intencao?: 'consultar' | 'retirar' | 'entrada' | 'fora_do_escopo';
+  resposta?: string;
+  notFound?: boolean;
+  quantidadeSugerida?: number | null;
+  permitido?: boolean | null;
+  totalEncontrados?: number;
+  dataExportacao?: string | null;
+  avisos?: string[];
+  resultados?: (AlmoxAiItemResult | SiteAiItemResult)[];
+};
+
+export async function searchAlmoxarifadoWithAi(query: string, signal: AbortSignal): Promise<AlmoxAiSearchResult> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar o almoxarifado.');
+
+  let idToken = await currentUser.getIdToken();
+  let response = await fetch('/api/ai/buscar', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query }),
+    signal
+  });
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await fetch('/api/ai/buscar', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query }),
+      signal
+    });
+  }
+
+  const body = await response.json() as AlmoxAiSearchResult & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível consultar a busca com IA.');
+  return body;
+}
+
+export type AlmoxMovementInput = {
+  codigo: string;
+  tipo: 'retirada' | 'entrada';
+  quantidade: number;
+  motivo: string;
+  dataDoFato: string;
+  chave: string;
+  confirmarNegativo?: boolean;
+  confirmarDataAntiga?: boolean;
+};
+
+export type AlmoxMovementResult = {
+  ok?: boolean;
+  duplicado?: boolean;
+  precisaConfirmarNegativo?: boolean;
+  quantidadePrevista?: number;
+  precisaConfirmarDataAntiga?: boolean;
+  quantidadeAtual?: number;
+  dataAnteriorExportacao?: boolean;
+  error?: string;
+};
+
+export class AlmoxApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'AlmoxApiError';
+  }
+}
+
+export async function recordAlmoxMovement(input: AlmoxMovementInput): Promise<AlmoxMovementResult> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para registrar no almoxarifado.');
+
+  let idToken = await currentUser.getIdToken();
+  let response = await fetch('/api/almox/movimento', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  });
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await fetch('/api/almox/movimento', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input)
+    });
+  }
+
+  const body = await response.json() as AlmoxMovementResult;
+  if (!response.ok) throw new AlmoxApiError(body.error || 'Não foi possível registrar a movimentação.', response.status);
+  return body;
+}
+
 export async function loadAllAdminItems() {
   const { db } = getFirebaseServices();
   const snapshot = await getDocs(query(collection(db, 'items'), orderBy('name'), limit(300)));

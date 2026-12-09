@@ -1,0 +1,47 @@
+import { requireInventoryActor, UnauthorizedError } from '../_lib/firebase-auth.js';
+import { readGoogleSheetTab } from '../_lib/google.js';
+import { createWarehouseItems, parseExportDate } from '../_lib/almox-data.js';
+import type { VercelRequestLike, VercelResponseLike } from '../_lib/vercel-types.js';
+
+export default async function handler(request: VercelRequestLike, response: VercelResponseLike) {
+  if (request.method !== 'GET') {
+    response.setHeader('Allow', 'GET');
+    return response.status(405).json({ error: 'Método não permitido.' });
+  }
+
+  try {
+    await requireInventoryActor(request);
+    const query = new URL(request.url ?? '/', 'http://localhost').searchParams.get('q') ?? '';
+    if (!query.trim()) return response.status(400).json({ error: 'Informe um texto para buscar.' });
+
+    const [exportRows, adjustmentRows, synonymRows] = await Promise.all([
+      readGoogleSheetTab('Exportacao', 'A1:ZZ'),
+      readGoogleSheetTab('Ajustes', 'A1:H'),
+      readGoogleSheetTab('Sinonimos', 'A1:B')
+    ]);
+
+    const exportDate = parseExportDate(exportRows[0]?.[1]);
+    const avisos: string[] = [];
+    if (!exportDate) {
+      avisos.push('A data de exportação está vazia ou inválida; não foi possível calcular lançamentos desde a exportação.');
+    } else if (Date.now() - exportDate.getTime() > 24 * 60 * 60 * 1000) {
+      avisos.push('A exportação tem mais de 24 horas.');
+    }
+
+    const itens = createWarehouseItems(exportRows, adjustmentRows, synonymRows, query, exportDate);
+    if (itens.some((item) => item.duplicado)) {
+      avisos.push('Há código repetido na exportação; os itens duplicados estão marcados.');
+    }
+    return response.status(200).json({
+      dataExportacao: exportDate?.toISOString() ?? null,
+      avisos,
+      itens
+    });
+  } catch (error) {
+    if (error instanceof UnauthorizedError) return response.status(401).json({ error: error.message });
+    console.error('Almoxarifado search failed:', error);
+    return response.status(500).json({
+      error: error instanceof Error ? error.message : 'Não foi possível buscar itens no almoxarifado.'
+    });
+  }
+}
