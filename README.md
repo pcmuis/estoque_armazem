@@ -148,7 +148,7 @@ Exemplo de identificação da planilha:
 
 ```text
 https://docs.google.com/spreadsheets/d/ABC123/edit
-                                      ^^^^^^
+                                       ^^^^^^
                                       SHEET_ID
 ```
 
