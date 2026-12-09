@@ -12,7 +12,7 @@
     completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText,
     diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
-  import { AlmoxApiError, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
+  import { AlmoxApiError, type AiCadastroChatMessage, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
   import { filterInventoryItems } from './lib/item-search';
 
@@ -120,6 +120,9 @@
   let aiCadastroBusy = $state(false);
   let aiCadastroPickerOpen = $state(false);
   let aiCadastroStage = $state<'picker' | 'results'>('picker');
+  let aiImageBase64 = $state('');
+  let aiChatInput = $state('');
+  let aiChatMessages = $state<AiCadastroChatMessage[]>([]);
   let aiImageChoices = $state<AiImageChoice[]>([]);
   let aiSelectedImageIndex = $state(0);
   let aiSuggestions = $state<(AiCadastroSuggestion & { selected: boolean })[]>([]);
@@ -901,6 +904,9 @@
     aiSuggestions = [];
     aiSuggestedDescription = '';
     aiCadastroWarnings = [];
+    aiImageBase64 = '';
+    aiChatInput = '';
+    aiChatMessages = [];
     aiCadastroError = '';
     aiCadastroPickerOpen = true;
   }
@@ -925,6 +931,9 @@
       if (choice.preview.startsWith('blob:')) URL.revokeObjectURL(choice.preview);
     }
     aiImageChoices = [];
+    aiImageBase64 = '';
+    aiChatInput = '';
+    aiChatMessages = [];
     aiCadastroPickerOpen = false;
     aiCadastroBusy = false;
   }
@@ -987,8 +996,9 @@
       for (let offset = 0; offset < bytes.length; offset += 0x8000) {
         binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
       }
+      aiImageBase64 = btoa(binary);
       const result = await completeItemWithAi({
-        imageBase64: btoa(binary),
+        imageBase64: aiImageBase64,
         name: itemDraft.name.slice(0, 200),
         category: itemDraft.category.slice(0, 200)
       });
@@ -1014,6 +1024,57 @@
       aiCadastroError = error instanceof Error && error.message.includes('IA')
         ? 'IA ocupada, tente em instantes.'
         : 'Não foi possível ler a imagem.';
+    } finally {
+      aiCadastroBusy = false;
+    }
+  }
+
+  async function refineAiCadastro(event: SubmitEvent) {
+    event.preventDefault();
+    const message = aiChatInput.trim();
+    if (!message || !aiImageBase64 || aiCadastroBusy) return;
+    aiCadastroBusy = true;
+    aiCadastroError = '';
+    try {
+      const result = await completeItemWithAi({
+        imageBase64: aiImageBase64,
+        name: itemDraft.name.slice(0, 200),
+        category: itemDraft.category.slice(0, 200),
+        chat: {
+          message,
+          history: aiChatMessages.slice(-10),
+          previousResult: {
+            campos: aiSuggestions.map(({ rotulo, valor, evidencia, confianca }) => ({
+              rotulo, valor, evidencia, confianca
+            })),
+            descricao: aiSuggestedDescription || null,
+            avisos: aiCadastroWarnings
+          }
+        }
+      });
+      if (result.mode === 'fallback') {
+        aiCadastroError = result.message ?? (result.fallbackReason === 'quota'
+          ? 'Limite diário atingido.'
+          : 'IA ocupada, tente em instantes.');
+        return;
+      }
+      const suggestions = (result.campos ?? []).filter((field) => field.confianca >= 0.6);
+      if (!suggestions.length && !result.descricao) {
+        aiCadastroError = 'A IA não encontrou campos para esse formato. Tente reformular o pedido.';
+        return;
+      }
+      aiSuggestions = suggestions.map((field) => ({ ...field, selected: true }));
+      aiSuggestedDescription = result.descricao ?? '';
+      aiCadastroWarnings = result.avisos ?? [];
+      aiChatMessages = [
+        ...aiChatMessages.slice(-18),
+        { role: 'user', content: message },
+        { role: 'assistant', content: 'Atualizei as sugestões acima conforme seu pedido.' }
+      ];
+      aiChatInput = '';
+    } catch (error) {
+      console.error('AI item completion refinement failed:', error);
+      aiCadastroError = error instanceof Error ? error.message : 'Não foi possível ajustar as sugestões.';
     } finally {
       aiCadastroBusy = false;
     }
@@ -1669,6 +1730,26 @@
           {#if aiSuggestedDescription}
             <section class="ai-description-suggestion"><strong>Descrição sugerida</strong><p>{aiSuggestedDescription}</p></section>
           {/if}
+          <section class="ai-cadastro-chat" aria-label="Refinar sugestões com IA">
+            <div class="ai-cadastro-chat-heading">
+              <strong>Quer outro formato?</strong>
+              <span>Peça para a IA reorganizar os campos usando a mesma foto.</span>
+            </div>
+            {#if aiChatMessages.length}
+              <div class="ai-chat-history" aria-live="polite">
+                {#each aiChatMessages as message, index (`${index}-${message.role}`)}
+                  <p class:ai-chat-user={message.role === 'user'}>{message.content}</p>
+                {/each}
+              </div>
+            {/if}
+            <form class="ai-chat-compose" onsubmit={refineAiCadastro}>
+              <label for="ai-chat-input">Sua solicitação</label>
+              <textarea id="ai-chat-input" bind:value={aiChatInput} maxlength="500" rows="2" disabled={aiCadastroBusy} placeholder="Ex.: coloque cada medida em um campo separado."></textarea>
+              <button type="submit" class="quiet-button" disabled={aiCadastroBusy || !aiChatInput.trim()}>
+                {aiCadastroBusy ? 'Ajustando...' : 'Pedir ajuste'} <ArrowRight size={16} />
+              </button>
+            </form>
+          </section>
           {#if aiCadastroError}<p class="form-message error-message" role="alert">{aiCadastroError}</p>{/if}
           <div class="dialog-actions">
             <button type="button" class="quiet-button" onclick={closeAiCadastroPicker}>Cancelar</button>

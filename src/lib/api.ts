@@ -285,6 +285,7 @@ export type AiCadastroSuggestion = {
   evidencia: string | null;
   confianca: number;
 };
+export type AiCadastroChatMessage = { role: 'user' | 'assistant'; content: string };
 export type AiCadastroResult = {
   mode: 'ai' | 'fallback';
   fallbackReason?: 'disabled' | 'quota' | 'rate_limit' | 'provider_busy' | 'provider_error' | null;
@@ -340,6 +341,15 @@ export async function completeItemWithAi(input: {
   imageBase64: string;
   name: string;
   category: string;
+  chat?: {
+    message: string;
+    history: AiCadastroChatMessage[];
+    previousResult: {
+      campos: AiCadastroSuggestion[];
+      descricao: string | null;
+      avisos: string[];
+    };
+  };
 }) {
   return authenticatedAiCadastroRequest('POST', input) as Promise<AiCadastroResult>;
 }
