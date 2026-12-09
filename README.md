@@ -90,7 +90,7 @@ Na linha 1, coloque `Digitado` na coluna A e `Use este termo` na coluna B. A par
 |---|---|
 | `2cv` | `2 CV` |
 
-Consulte [as regras compartilhadas](#almoxarifado-regras-compartilhadas) para detalhes sobre datas, quantidades e a atualização diária da exportação.
+Consulte [docs/almoxarifado.md](./docs/almoxarifado.md) para detalhes sobre datas, quantidades e a atualização diária da exportação.
 
 ### 2. Ativar a API do Google Sheets
 
@@ -165,31 +165,37 @@ A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas
 
 ### Modelo e limites
 
-- Configure `AI_MODEL=gemini-3.5-flash-lite` (Model code exato). Este modelo foi testado no AI Studio Playground em 07/12/2026.
-- Na verificação, o AI Studio mostrou 15 RPM, 250.000 TPM e 500 RPD para o projeto. Os limites dependem do projeto/tier e podem mudar; confira **AI Studio > Rate limits** antes de publicar.
-- Configure `AI_DAILY_LIMIT=400`, aproximadamente 80% dos 500 RPD verificados, para reservar margem para testes. Esse é o limite interno do aplicativo, não uma cota fornecida pelo Google.
-- `AI_RPM_LIMIT=4` limita as chamadas ao modelo por minuto por instância (padrão 4). Cada usuário também é limitado a 10 perguntas por minuto.
+- Use `AI_MODEL=gemini-3.5-flash-lite`. Confira os limites atuais em **AI Studio > Rate limits**; eles dependem do projeto e podem mudar.
+- `AI_DAILY_LIMIT=0` mantém o modelo desligado. Cada usuário também tem limite de 10 perguntas por minuto; `AI_RPM_LIMIT=4` limita chamadas por instância.
 - Para desligar a IA sem interromper a busca normal, defina `AI_DAILY_LIMIT=0` no Vercel e faça um novo deploy. A API passa a responder com fallback para busca simples; o A5 e a pesquisa normal continuam funcionando.
 
 ### Configurar no Vercel
 
 1. Abra o projeto no Vercel e vá a **Settings > Environment Variables**.
-2. Crie as variáveis abaixo nos ambientes desejados:
-   - `GEMINI_API_KEY`: chave criada no AI Studio;
-   - `AI_MODEL`: `gemini-3.5-flash-lite`;
-   - `AI_DAILY_LIMIT`: limite diário inteiro, por exemplo `400`; use `0` para desligar;
-   - `AI_RPM_LIMIT`: limite global por minuto, por exemplo `4` (opcional; padrão `4`).
-   - `AI_FOTOS_ATIVAS`: escolha `false` ou `true` (digite apenas a palavra, sem aspas).
+2. Crie as variáveis abaixo nos ambientes desejados. `GOOGLE_SERVICE_ACCOUNT_JSON`, `SHEET_ID` e as variáveis de imagem também são necessárias às funções indicadas:
+
+| Variável | Valor ou finalidade |
+|---|---|
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | Conteúdo completo do JSON da conta de serviço; somente no Vercel |
+| `SHEET_ID` | ID da planilha Google |
+| `VITE_FIREBASE_PROJECT_ID` ou `FIREBASE_PROJECT_ID` | ID do projeto Firebase no servidor |
+| `R2_PUBLIC_BASE_URL` | URL HTTPS pública do bucket R2 |
+| `GEMINI_API_KEY` | Chave criada no AI Studio; somente no Vercel |
+| `AI_MODEL` | `gemini-3.5-flash-lite` |
+| `AI_DAILY_LIMIT` | Limite diário aprovado; `0` desliga a IA |
+| `AI_RPM_LIMIT` | `4` |
+| `AI_FOTOS_ATIVAS` | `true` (padrão ligado) |
+
 3. Salve e faça um novo deploy para aplicar as variáveis.
 
-Nunca use prefixo `VITE_` para a chave Gemini. A equipe aprovou o envio limitado dos campos descritos em [docs/almoxarifado.md](./docs/almoxarifado.md) ao Google Gemini API. Nomes de mantenedores, matrículas, e-mails, preços, fornecedores, datas de exportação e URLs não são enviados. Fotos do site só são enviadas com `AI_FOTOS_ATIVAS=true`; a coluna Foto da planilha não é usada.
+Nunca use prefixo `VITE_` para a chave Gemini. O uso do Gemini para pesquisa textual foi confirmado, limitado aos campos documentados em [docs/almoxarifado.md](docs/almoxarifado.md). A aplicação não envia nomes de mantenedores, matrículas, e-mails, preços, fornecedores, datas de exportação, URLs nem a coluna Foto da planilha. A leitura das fotos do site fica ligada por padrão e pode ser desligada com `AI_FOTOS_ATIVAS=false`.
 
 **O que escolher em `AI_FOTOS_ATIVAS`:**
 
-- `false` (recomendado): a busca com IA continua funcionando com texto, mas nenhuma imagem é baixada ou enviada ao Google.
-- `true`: permite que o servidor leia fotos WebP dos produtos cadastrados no **Site** e as envie ao Gemini quando a resposta depender de uma especificação visível na imagem. Isso envia a imagem ao Google; use esta opção somente com a aprovação da equipe e com `R2_PUBLIC_BASE_URL` configurada.
+- `true` (padrão): permite que o servidor leia fotos WebP dos produtos cadastrados no **Site** e as envie ao Gemini quando a resposta depender de uma especificação visível na imagem.
+- `false`: a busca com IA continua funcionando com texto, mas nenhuma imagem é baixada ou enviada ao Google.
 
-Essa opção não lê nem envia a coluna `Foto` da aba `Exportacao`. Se você não precisa consultar especificações que aparecem nas fotos, mantenha `false`.
+Essa opção não lê nem envia a coluna `Foto` da aba `Exportacao`. Se você não precisa consultar especificações que aparecem nas fotos, defina `AI_FOTOS_ATIVAS=false`.
 
 ## Primeiro acesso administrativo
 
@@ -235,87 +241,4 @@ firebase emulators:start --only auth,firestore
 
 ## Almoxarifado: regras compartilhadas
 
-[`docs/almoxarifado.md`](./docs/almoxarifado.md) é a fonte de verdade das regras do almoxarifado. O resumo abaixo é mantido para facilitar a consulta; se uma regra mudar, atualize primeiro o documento de regras e depois o código.
-
-### Escopo
-
-- Há dois estoques. O A5 fica no Firestore e não é alterado por esta funcionalidade. O almoxarifado fica numa planilha do Google Sheets.
-- O site não altera o sistema do almoxarifado. A exportação diária mostra a quantidade que o sistema da empresa tinha naquele momento. Entre uma exportação e outra, o site mostra uma estimativa, somando as retiradas e entradas lançadas nele.
-- Não há compras, pedidos, preços nem fornecedores.
-
-### Planilha (variável `SHEET_ID`)
-
-Três abas, com nomes sem acento.
-
-#### `Exportacao`
-
-- A1: "Exportado em". B1: data e hora em que o sistema da empresa gerou a exportação, no formato dd/mm/aaaa hh:mm, horário de São Paulo (UTC-3, sem horário de verão).
-- Cabeçalhos na linha 3. Peças a partir da linha 4.
-- Colunas obrigatórias, reconhecidas pelo nome (sem acento e sem diferenciar maiúsculas): Codigo (ou Código) e Quantidade (ou Qtd). As demais colunas são preservadas e mostradas na busca quando existirem.
-- Números com vírgula decimal (ex.: 2,5) são lidos como 2.5.
-- Cada código é único. Um código repetido bloqueia lançamentos desse código.
-
-#### `Ajustes`
-
-- Cabeçalhos na linha 1. Somente o site escreve, sempre no final da aba. Ninguém edita nem apaga linhas.
-- Colunas, nesta ordem: A "Data do fato" (ISO 8601, UTC); B "Registrado em" (ISO 8601, UTC); C "Codigo"; D "Tipo" ("entrada" ou "retirada"); E "Variacao" (positiva para entrada, negativa para retirada); F "Motivo"; G "Feito por"; H "Chave da operacao".
-
-#### `Sinonimos`
-
-- Cabeçalhos na linha 1. Colunas: A "Digitado" e B "Use este termo". Exemplo: "2cv" → "2 CV".
-
-### Quantidade atual
-
-Para cada código:
-
-- Quantidade atual = Quantidade na Exportacao + soma das Variacao das linhas de Ajustes com o mesmo Codigo e Data do fato maior ou igual a B1. Compare ambas em UTC.
-- Linhas de Ajustes com Data do fato anterior a B1 continuam no histórico, mas não são somadas, porque a exportação já reflete essas saídas e entradas.
-- Arredonde o resultado para 3 casas decimais.
-
-Exemplos:
-
-- Exportação de 10/12 às 08:00 mostra 10. Retirada de 3 com Data do fato 10/12 às 08:30: atual = 7.
-- Exportação de 11/12 às 08:00 mostra 7, que já inclui a retirada. A retirada tem Data do fato anterior a B1, então não é descontada de novo: atual = 7.
-- Retirada de 1 com Data do fato 11/12 às 10:00: atual = 6.
-- Lançamento tardio: a retirada aconteceu às 07:30 e foi lançada no site às 08:20, depois de uma exportação das 08:00 que já a incluía. A Data do fato (07:30) é anterior a B1 (08:00), então não é descontada de novo.
-
-### Data do fato e registro
-
-- Cada lançamento tem a "Data do fato", que é o momento em que a peça saiu ou entrou. Ela vem preenchida com o momento atual e pode ser alterada pelo usuário.
-- "Registrado em" é preenchido pelo servidor com o momento da gravação.
-- Data do fato no futuro, com mais de 5 minutos de tolerância, é recusada.
-- Data do fato com mais de 30 dias exige confirmação extra.
-- Data do fato anterior a B1 é aceita, mas o site avisa que ela já está na exportação.
-
-### Lançamentos
-
-- Tipos: retirada e entrada. Correções são feitas com um lançamento de sinal oposto e um motivo. Nenhuma linha é editada ou apagada.
-- Permissões: retirada exige canWithdraw; entrada exige canAdd. Administradores podem tudo. Essas permissões vêm do servidor, nunca do cliente.
-- "Feito por" recebe o nome do mantenedor, lido no servidor. Para administradores, o valor é "Administrador".
-- A quantidade deve ser maior que zero, com até 3 casas decimais. O motivo é opcional, com até 250 caracteres.
-- Chave da operação: UUID gerado no cliente quando o cartão de confirmação é aberto. Se a chave já existir na coluna H de Ajustes, nenhuma linha nova é gravada e o servidor devolve o resultado anterior.
-- Saldo negativo exige confirmação explícita.
-- Bloqueios: B1 vazia ou inválida, código inexistente na Exportacao e código duplicado na Exportacao.
-- Avisos que não bloqueiam: exportação com mais de 24 horas.
-- Duas requisições simultâneas com a mesma chave podem, raramente, gravar duas linhas. O botão desabilitado durante o envio reduz esse risco.
-- Depois de gravar, outras instâncias do servidor podem mostrar o saldo antigo por até 60 segundos, por causa do cache.
-
-### Rotina diária da equipe
-
-1. Gerar a exportação no sistema da empresa.
-2. Na aba Exportacao, apagar tudo a partir de A3, sem mexer em A1 e B1.
-3. Colar a exportação a partir de A3, com os cabeçalhos.
-4. Atualizar B1 com a data e a hora em que a exportação foi gerada.
-5. Nunca apagar, editar ou reordenar linhas da aba Ajustes.
-6. Preencher a aba Sinonimos quando uma busca não encontrar um item por causa do nome.
-
-### Segurança e privacidade
-
-- A chave da conta de serviço (`GOOGLE_SERVICE_ACCOUNT_JSON`) fica somente no Vercel. Ela dá acesso à planilha e ao Firestore, por isso nunca vai ao frontend nem ao repositório.
-- A planilha é compartilhada com o e-mail da conta de serviço como Editor. A aba Ajustes é protegida contra edição manual (Dados > Proteger intervalos).
-- Nomes, matrículas e e-mails de mantenedores não são enviados a nenhum serviço de IA.
-
-### Variáveis de ambiente
-
-- Etapas 1 e 2: `GOOGLE_SERVICE_ACCOUNT_JSON` e `SHEET_ID`.
-- Etapas 3 e 4: `GEMINI_API_KEY`, `AI_MODEL`, `AI_DAILY_LIMIT`, `AI_RPM_LIMIT` e `AI_FOTOS_ATIVAS` (padrão `false`).
+As regras e os procedimentos do almoxarifado estão em [`docs/almoxarifado.md`](./docs/almoxarifado.md), a única fonte de verdade.

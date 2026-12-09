@@ -107,7 +107,7 @@ export async function readGoogleSheetTab(
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodedRange}?valueRenderOption=FORMATTED_VALUE`;
   const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
   if (!response.ok) {
-    throw new Error(`Não foi possível ler a aba ${tab} no Google Sheets (HTTP ${response.status}). Verifique o SHEET_ID e o compartilhamento da planilha.`);
+    throw new Error(`Não foi possível ler a aba ${tab} no Google Sheets (HTTP ${response.status}). Verifique o SHEET_ID, o compartilhamento e se as abas se chamam exatamente Exportacao, Ajustes e Sinonimos, sem acentos.`);
   }
 
   const body = await response.json() as { values?: unknown };
@@ -118,6 +118,20 @@ export async function readGoogleSheetTab(
   const values = (body.values ?? []) as string[][];
   if (options.useCache !== false) sheetCache.set(cacheKey, { values, expiresAt: Date.now() + sheetCacheTtl });
   return values;
+}
+
+export async function listGoogleSheetTabs() {
+  const sheetId = process.env.SHEET_ID;
+  if (!sheetId) throw new Error('SHEET_ID não está configurado no Vercel.');
+  const accessToken = await getGoogleAccessToken();
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties.title`;
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (!response.ok) {
+    throw new Error(`Não foi possível listar as abas do Google Sheets (HTTP ${response.status}). Verifique o SHEET_ID e o compartilhamento da planilha.`);
+  }
+  const body = await response.json() as { sheets?: { properties?: { title?: string } }[] };
+  return (body.sheets ?? []).flatMap((sheet) =>
+    typeof sheet.properties?.title === 'string' ? [sheet.properties.title] : []);
 }
 
 export async function readGoogleFirestoreDocument(projectId: string, documentPath: string) {

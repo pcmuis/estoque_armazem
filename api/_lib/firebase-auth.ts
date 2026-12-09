@@ -48,7 +48,7 @@ export async function requireInventoryActor(request: VercelRequestLike) {
 
   const adminProfile = await readUserDocument(projectId, token, `admins/${encodeURIComponent(uid)}`);
   if (documentField(adminProfile, 'active')?.booleanValue === true) {
-    return { uid };
+    return { uid, papel: 'admin' as const };
   }
 
   const employeeAccess = await readUserDocument(projectId, token, `employeeAuth/${encodeURIComponent(uid)}`);
@@ -62,5 +62,5 @@ export async function requireInventoryActor(request: VercelRequestLike) {
       documentField(employee, 'authUid')?.stringValue !== uid) {
     throw new UnauthorizedError('Sua conta de funcionário está inativa.');
   }
-  return { uid };
+  return { uid, papel: 'mantenedor' as const };
 }
