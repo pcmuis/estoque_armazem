@@ -9,7 +9,7 @@
   import { onAuthStateChanged, type User } from 'firebase/auth';
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
-    completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText,
+    completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText,
     diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
   import { AlmoxApiError, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
@@ -26,7 +26,7 @@
     chave: string;
   };
   type ItemDraft = Omit<InventoryItem, 'id' | 'searchTokens' | 'createdAt' | 'updatedAt' | 'imageUrls' | 'imageObjectKeys'> & { imageUrls: string[]; imageObjectKeys: string[] };
-  type AiImageChoice = { label: string; source: string | File; preview: string };
+  type AiImageChoice = { label: string; source: string | File; preview: string; objectKey?: string };
   const emptyItem = () => ({
     name: '', code: '', description: '', category: '', itemType: 'piece' as const,
     trackingMode: 'quantity' as const, unit: 'UN', quantity: 0, minimumStock: 0,
@@ -884,7 +884,12 @@
   function openAiCadastroPicker() {
     const savedImages = itemDraft.imageUrls.length ? itemDraft.imageUrls : itemDraft.imageUrl ? [itemDraft.imageUrl] : [];
     aiImageChoices = [
-      ...savedImages.map((source, index) => ({ label: `Imagem salva ${index + 1}`, source, preview: source })),
+      ...savedImages.map((source, index) => ({
+        label: `Imagem salva ${index + 1}`,
+        source,
+        preview: source,
+        objectKey: itemDraft.imageObjectKeys[index] || storedImageObjectKey(source, itemDraftId) || undefined
+      })),
       ...chosenImages.map((source, index) => ({
         label: source.name || `Imagem selecionada ${index + 1}`,
         source,
@@ -900,6 +905,21 @@
     aiCadastroPickerOpen = true;
   }
 
+  function storedImageObjectKey(source: string, itemId: string) {
+    try {
+      const path = new URL(source).pathname.split('/').filter(Boolean);
+      const itemsIndex = path.lastIndexOf('items');
+      if (itemsIndex < 0) return null;
+      const objectKey = path.slice(itemsIndex).map(decodeURIComponent).join('/');
+      return objectKey.startsWith(`items/${itemId}/`) &&
+        /^items\/[A-Za-z0-9_-]{1,128}\/[0-9a-f-]{36}\.webp$/i.test(objectKey)
+        ? objectKey
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   function closeAiCadastroPicker() {
     for (const choice of aiImageChoices) {
       if (choice.preview.startsWith('blob:')) URL.revokeObjectURL(choice.preview);
@@ -909,9 +929,11 @@
     aiCadastroBusy = false;
   }
 
-  async function webpForAi(source: string | File) {
+  async function webpForAi(source: string | File, objectKey?: string) {
     const imageBlob = source instanceof File
       ? source
+      : objectKey
+        ? await getStoredImageForAi(objectKey)
       : await fetch(source).then((response) => {
         if (!response.ok) throw new Error('Não foi possível carregar a imagem.');
         return response.blob();
@@ -959,7 +981,7 @@
     aiCadastroBusy = true;
     aiCadastroError = '';
     try {
-      const compressed = await webpForAi(choice.source);
+      const compressed = await webpForAi(choice.source, choice.objectKey);
       const bytes = new Uint8Array(await compressed.arrayBuffer());
       let binary = '';
       for (let offset = 0; offset < bytes.length; offset += 0x8000) {

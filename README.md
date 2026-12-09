@@ -27,7 +27,7 @@ R2_PUBLIC_BASE_URL=https://...
 
 `VITE_FIREBASE_APPCHECK_SITE_KEY` é opcional. Quando configurada, a chave reCAPTCHA v3 do Firebase App Check é inicializada no frontend.
 
-O `CLOUDFLARE_ACCOUNT_ID` identifica a conta usada no endpoint S3 do R2; `R2_ACCOUNT_ID` também é aceito como alternativa. O bucket R2 precisa estar acessível pelo domínio HTTPS configurado em `R2_PUBLIC_BASE_URL`. Nas funções do Vercel, o projeto Firebase pode ser definido por `VITE_FIREBASE_PROJECT_ID` ou pelo alias `FIREBASE_PROJECT_ID`. As chaves R2 são usadas somente pelas funções `/api/images/*` do Vercel; nunca as inclua no frontend. As funções validam o token Firebase e confirmam que o perfil administrativo ou de funcionário está ativo antes de acessar o bucket.
+O `CLOUDFLARE_ACCOUNT_ID` identifica a conta usada no endpoint S3 do R2; `R2_ACCOUNT_ID` também é aceito como alternativa. O bucket R2 precisa estar acessível pelo domínio HTTPS configurado em `R2_PUBLIC_BASE_URL`. Nas funções do Vercel, o projeto Firebase pode ser definido por `VITE_FIREBASE_PROJECT_ID` ou pelo alias `FIREBASE_PROJECT_ID`. As chaves R2 são usadas somente pelas funções `/api/images/*` do Vercel; nunca as inclua no frontend. As funções validam o token Firebase e confirmam que o perfil administrativo ou de funcionário está ativo antes de acessar o bucket. A leitura de imagens salvas para o cadastro assistido por IA passa pelo endpoint autenticado `/api/images/read`, sem depender de CORS do domínio público do R2.
 
 No Firebase Console, habilite **Authentication > Sign-in method > E-mail/senha** e crie o banco em **Firestore Database**. Depois, na raiz deste repositório, publique as regras e índices:
 

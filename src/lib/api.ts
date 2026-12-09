@@ -344,6 +344,28 @@ export async function completeItemWithAi(input: {
   return authenticatedAiCadastroRequest('POST', input) as Promise<AiCadastroResult>;
 }
 
+export async function getStoredImageForAi(objectKey: string) {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para usar a IA.');
+  let idToken = await currentUser.getIdToken();
+  const request = () => fetch('/api/images/read', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ objectKey })
+  });
+  let response = await request();
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await request();
+  }
+  if (!response.ok) {
+    const result = await response.json() as { error?: string };
+    throw new Error(result.error || 'Não foi possível carregar a imagem salva.');
+  }
+  return response.blob();
+}
+
 async function authenticatedGeminiStatusRequest(path: string, method: 'GET' | 'POST', signal?: AbortSignal) {
   const { auth } = getFirebaseServices();
   const currentUser = auth.currentUser;
