@@ -455,6 +455,77 @@ export async function searchAlmoxarifadoWithAi(query: string, signal: AbortSigna
   return body;
 }
 
+export type GeminiLiveStockResult = {
+  fonte: 'almox' | 'site';
+  id: string;
+  codigo: string;
+  nome: string;
+  quantidade: number;
+  unidade: string;
+  situacao: string;
+  localizacao: string;
+  detalhes: { nome: string; valor: string }[];
+  duplicado?: boolean;
+};
+
+export type GeminiLiveSession = {
+  token: string;
+  setup: Record<string, unknown>;
+};
+
+export async function createGeminiLiveSession(signal?: AbortSignal): Promise<GeminiLiveSession> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para iniciar a conversa.');
+
+  let idToken = await currentUser.getIdToken();
+  const request = () => fetch('/api/ai/live-token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal
+  });
+  let response = await request();
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await request();
+  }
+  const body = await response.json() as GeminiLiveSession & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível iniciar a conversa por voz.');
+  return body;
+}
+
+export async function searchInventoryWithGeminiLive(
+  query: string,
+  signal?: AbortSignal
+): Promise<{ resultados: GeminiLiveStockResult[]; totalEncontrados: number }> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar os estoques.');
+
+  let idToken = await currentUser.getIdToken();
+  const request = () => fetch('/api/ai/live-search', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query }),
+    signal
+  });
+  let response = await request();
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await request();
+  }
+  const body = await response.json() as {
+    resultados?: GeminiLiveStockResult[];
+    totalEncontrados?: number;
+    error?: string;
+  };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível consultar os estoques.');
+  if (!Array.isArray(body.resultados) || typeof body.totalEncontrados !== 'number') {
+    throw new Error('A resposta da busca por voz está incompleta.');
+  }
+  return { resultados: body.resultados, totalEncontrados: body.totalEncontrados };
+}
+
 export type AlmoxMovementInput = {
   codigo: string;
   tipo: 'retirada' | 'entrada';

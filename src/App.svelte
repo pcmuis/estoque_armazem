@@ -3,9 +3,10 @@
   import type { QueryDocumentSnapshot } from 'firebase/firestore';
   import {
     ArrowDownLeft, ArrowLeft, ArrowRight, Boxes, Check, ChevronDown, CircleAlert, ClipboardList,
-    LockKeyhole, LogOut, Minus, PackagePlus, Plus, Search, Settings2, ShieldCheck, Trash2, Upload,
+    LockKeyhole, LogOut, Mic, Minus, PackagePlus, Plus, Search, Settings2, ShieldCheck, Trash2, Upload,
     UserRound, Users, Warehouse, Wrench, X
   } from '@lucide/svelte';
+  import GeminiLiveChat from './lib/GeminiLiveChat.svelte';
   import { onAuthStateChanged, type User } from 'firebase/auth';
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
@@ -52,6 +53,7 @@
   let adminSetupUid = $state('');
   let successMessage = $state('');
   let search = $state('');
+  let liveChatOpen = $state(false);
   let warehouseSearch = $state<WarehouseSearchResult | null>(null);
   let warehouseLoading = $state(false);
   let warehouseError = $state('');
@@ -1611,7 +1613,10 @@
     {:else}
       <section class="inventory-page">
         <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div><p>{items.length} {items.length === 1 ? 'resultado' : 'resultados'}</p></div>
-        <div class="search-box main-search"><Search size={21} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Nome, código ou informação adicional" aria-label="Buscar materiais" /><kbd>↵</kbd></div>
+        <div class="inventory-search-row">
+          <div class="search-box main-search"><Search size={21} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Nome, código ou informação adicional" aria-label="Buscar materiais" /><kbd>↵</kbd></div>
+          <button class="live-chat-open" type="button" onclick={() => liveChatOpen = true}><Mic size={18} /> Conversar</button>
+        </div>
         <div class="quick-filter-row"><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Filtrar por estante ou prateleira" /></label><span><span class="dot normal-dot"></span>Disponível <span class="dot low-dot"></span>Baixo <span class="dot empty-dot"></span>Zerado</span></div>
         {#if search.trim()}<div class="inventory-section-heading"><h2>A5</h2></div>{/if}
         {#if items.length}
@@ -1634,6 +1639,10 @@
         {@render WarehouseSearchResults()}
         {#if hasMoreItems}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'MOSTRAR MAIS'} <ChevronDown size={18} /></button>{/if}
       </section>
+    {/if}
+
+    {#if user && userRole && liveChatOpen}
+      <GeminiLiveChat onclose={() => liveChatOpen = false} />
     {/if}
   </main>
 {:else}

@@ -116,7 +116,7 @@ function dailyDateInPacific() {
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
-function integerEnvironment(name: string, defaultValue?: number) {
+export function integerEnvironment(name: string, defaultValue?: number) {
   const raw = process.env[name];
   if (raw === undefined && defaultValue !== undefined) return defaultValue;
   if (raw === undefined || !/^\d+$/.test(raw)) throw new Error(`${name} precisa ser um número inteiro não negativo.`);

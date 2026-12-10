@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { buildLiveStockResults, geminiLiveSetup } from '../api/_lib/gemini-live.ts';
+
+test('limits the Live session to a single read-only stock search tool', () => {
+  const declarations = geminiLiveSetup.tools.flatMap(({ functionDeclarations }) => functionDeclarations);
+
+  assert.equal(geminiLiveSetup.model, 'models/gemini-4-live');
+  assert.deepEqual(declarations.map(({ name }) => name), ['buscar_estoque']);
+  assert.match(geminiLiveSetup.systemInstruction.parts[0].text, /somente.*estoque/i);
+  assert.match(geminiLiveSetup.systemInstruction.parts[0].text, /Não faça nem afirme.*alterações/i);
+});
+
+test('returns only bounded stock fields and never includes photo URLs or private metadata', () => {
+  const results = buildLiveStockResults(
+    [{
+      codigo: 'A-1',
+      nome: 'Parafuso M8',
+      quantidadeExportada: 5,
+      variacao: 0,
+      quantidadeAtual: 5,
+      situacao: 'Disponível',
+      duplicado: false,
+      colunas: [
+        { nome: 'Nome', valor: 'Parafuso M8' },
+        { nome: 'Estante', valor: 'A2' },
+        { nome: 'Unidade', valor: 'UN' },
+        { nome: 'Descrição', valor: 'Inox' }
+      ],
+      pontuacao: 2
+    }],
+    [{
+      fonte: 'site',
+      id: 'item-1',
+      codigo: 'B-1',
+      nome: 'Porca M8',
+      descricao: 'Inox',
+      categoria: 'Fixadores',
+      camposPersonalizados: [{ rotulo: 'Fabricante', valor: 'Marca' }],
+      estante: 'B1',
+      prateleira: '2',
+      localizacaoComplementar: '',
+      quantidade: 3,
+      unidade: 'UN',
+      estoqueMinimo: 1,
+      situacao: 'Disponível',
+      fotos: [{ indice: 0, chave: 'items/item-1/foto.webp', url: 'https://private.example/foto.webp', especificacoes: null, lidoEm: null }],
+      camposModelo: { nome: 'Porca M8', createdByUid: 'private-user' },
+      pontuacao: 4
+    }]
+  );
+
+  assert.deepEqual(results.map(({ codigo }) => codigo), ['B-1', 'A-1']);
+  assert.equal(results[0].localizacao, 'B1 · 2');
+  assert.equal(results[1].localizacao, 'A2');
+  assert.equal(JSON.stringify(results).includes('private.example'), false);
+  assert.equal(JSON.stringify(results).includes('private-user'), false);
+  assert.equal(JSON.stringify(results).includes('fotos'), false);
+});
+
+test('caps the number of stock candidates returned to Live', () => {
+  const candidates = Array.from({ length: 12 }, (_, index) => ({
+    codigo: `A-${index}`,
+    nome: `Item ${index}`,
+    quantidadeExportada: index,
+    variacao: 0,
+    quantidadeAtual: index,
+    situacao: 'Disponível',
+    duplicado: false,
+    colunas: [{ nome: 'Nome', valor: `Item ${index}` }],
+    pontuacao: index
+  }));
+
+  const results = buildLiveStockResults(candidates, []);
+
+  assert.equal(results.length, 10);
+  assert.equal(results[0].codigo, 'A-11');
+  assert.equal('pontuacao' in results[0], false);
+});
