@@ -12,6 +12,7 @@ import {
   type SiteCandidate
 } from '../_lib/ai-site.js';
 import { recordLastAiResult } from '../_lib/ai-status.js';
+import { buildLiveStockResults, geminiLiveSetup } from '../_lib/gemini-live.js';
 import { incrementGoogleFirestoreInteger } from '../_lib/google.js';
 import { requireInventoryActor, UnauthorizedError } from '../_lib/firebase-auth.js';
 import type { VercelRequestLike, VercelResponseLike } from '../_lib/vercel-types.js';
@@ -197,6 +198,66 @@ export async function consumeModelCall(projectId: string, dailyLimit: number, rp
     releaseUserModelSlot(uid, userReservation);
     throw error;
   }
+}
+
+function liveLimitMessage(reason: 'rate_limit' | 'quota') {
+  return reason === 'rate_limit'
+    ? 'Limite de uso por minuto atingido. Aguarde um pouco e tente novamente.'
+    : 'Limite diário da IA atingido ou recurso desativado.';
+}
+
+async function createLiveToken(uid: string, response: VercelResponseLike) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY não está configurada no Vercel.');
+
+  const dailyLimit = integerEnvironment('AI_DAILY_LIMIT', 0);
+  const rpmLimit = integerEnvironment('AI_RPM_LIMIT', 7);
+  if (dailyLimit === 0) return response.status(503).json({ error: 'Recurso de IA desativado.' });
+
+  const projectId = process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID;
+  if (!projectId) throw new Error('VITE_FIREBASE_PROJECT_ID não está configurado no Vercel.');
+  const usageLimit = await consumeModelCall(projectId, dailyLimit, rpmLimit, uid);
+  if (usageLimit) return response.status(429).json({ error: liveLimitMessage(usageLimit) });
+
+  const now = Date.now();
+  const tokenResponse = await fetch('https://generativelanguage.googleapis.com/v1beta/auth_tokens', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify({
+      uses: 1,
+      expireTime: new Date(now + 5 * 60_000).toISOString(),
+      newSessionExpireTime: new Date(now + 30_000).toISOString(),
+      bidiGenerateContentSetup: geminiLiveSetup
+    })
+  });
+  if (!tokenResponse.ok) {
+    console.error('Gemini Live token request failed:', { status: tokenResponse.status });
+    return response.status(502).json({ error: 'Não foi possível iniciar a conversa por voz agora.' });
+  }
+
+  const tokenBody = await tokenResponse.json() as { name?: unknown };
+  if (typeof tokenBody.name !== 'string' || !tokenBody.name) {
+    throw new Error('O Gemini não devolveu um token temporário válido.');
+  }
+  return response.status(200).json({ token: tokenBody.name, setup: geminiLiveSetup });
+}
+
+async function searchLiveStock(query: string, uid: string, response: VercelResponseLike) {
+  const dailyLimit = integerEnvironment('AI_DAILY_LIMIT', 0);
+  const rpmLimit = integerEnvironment('AI_RPM_LIMIT', 7);
+  if (dailyLimit === 0) return response.status(503).json({ error: 'Recurso de IA desativado.' });
+  const projectId = process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID;
+  if (!projectId) throw new Error('VITE_FIREBASE_PROJECT_ID não está configurado no Vercel.');
+
+  const usageLimit = await consumeModelCall(projectId, dailyLimit, rpmLimit, uid);
+  if (usageLimit) return response.status(429).json({ error: liveLimitMessage(usageLimit) });
+
+  const candidateData = await buscarCandidatas(query);
+  const siteData = await findActiveSiteCandidates(projectId, query, candidateData.termos);
+  return response.status(200).json({
+    resultados: buildLiveStockResults(candidateData.candidatos, siteData.candidates),
+    totalEncontrados: candidateData.totalEncontrados + siteData.totalFound
+  });
 }
 
 function trimText(value: unknown, maximum: number) {
@@ -721,10 +782,20 @@ export default async function handler(request: VercelRequestLike, response: Verc
   }
 
   try {
-    const { uid } = await requireInventoryActor(request);
     const body = request.body && typeof request.body === 'object'
       ? request.body as Record<string, unknown>
       : {};
+    if (body.action === 'live-token' || body.action === 'live-search') {
+      const actor = await requireAlmoxActor(request);
+      if (body.action === 'live-token') return await createLiveToken(actor.uid, response);
+      const liveQuery = typeof body.query === 'string' ? body.query.trim() : '';
+      if (!liveQuery || liveQuery.length > 200) {
+        return response.status(400).json({ error: 'A busca deve ter de 1 a 200 caracteres.' });
+      }
+      return await searchLiveStock(liveQuery, actor.uid, response);
+    }
+
+    const { uid } = await requireInventoryActor(request);
     const query = typeof body.query === 'string' ? body.query.trim() : '';
     if (!query || query.length > 200) {
       return response.status(400).json({ error: 'A pergunta deve ter de 1 a 200 caracteres.' });

@@ -479,9 +479,10 @@ export async function createGeminiLiveSession(signal?: AbortSignal): Promise<Gem
   if (!currentUser) throw new Error('Entre no sistema novamente para iniciar a conversa.');
 
   let idToken = await currentUser.getIdToken();
-  const request = () => fetch('/api/ai/live-token', {
+  const request = () => fetch('/api/ai/buscar', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${idToken}` },
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'live-token' }),
     signal
   });
   let response = await request();
@@ -503,10 +504,10 @@ export async function searchInventoryWithGeminiLive(
   if (!currentUser) throw new Error('Entre no sistema novamente para consultar os estoques.');
 
   let idToken = await currentUser.getIdToken();
-  const request = () => fetch('/api/ai/live-search', {
+  const request = () => fetch('/api/ai/buscar', {
     method: 'POST',
     headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({ action: 'live-search', query }),
     signal
   });
   let response = await request();

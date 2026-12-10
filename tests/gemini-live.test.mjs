@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import test from 'node:test';
 import { buildLiveStockResults, geminiLiveSetup } from '../api/_lib/gemini-live.ts';
 
@@ -76,4 +77,17 @@ test('caps the number of stock candidates returned to Live', () => {
   assert.equal(results.length, 10);
   assert.equal(results[0].codigo, 'A-11');
   assert.equal('pontuacao' in results[0], false);
+});
+
+test('keeps deployable Vercel API functions within the Hobby plan limit', () => {
+  function countFunctions(directory) {
+    return readdirSync(directory, { withFileTypes: true }).reduce((total, entry) => {
+      if (entry.isDirectory()) {
+        return total + (entry.name.startsWith('_') ? 0 : countFunctions(new URL(`${entry.name}/`, directory)));
+      }
+      return total + Number(entry.isFile() && entry.name.endsWith('.ts'));
+    }, 0);
+  }
+
+  assert.ok(countFunctions(new URL('../api/', import.meta.url)) <= 12);
 });
