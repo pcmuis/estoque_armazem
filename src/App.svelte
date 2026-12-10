@@ -1589,7 +1589,7 @@
       {:else if page === 'items'}
         <section class="content-section records-page">
           <div class="section-heading"><div><p class="eyebrow">CATÁLOGO</p><h2>Materiais cadastrados</h2></div><div class="catalog-actions"><button class="quiet-button" onclick={reindexSearch} disabled={aiReindexBusy}>{aiReindexBusy ? `Reindexando ${aiReindexProgress.completed}/${aiReindexProgress.total}` : 'Reindexar busca'}</button><button class="primary-action" onclick={openNewItem}><Plus size={18} /> Novo item</button></div></div>
-          <div class="toolbar"><div class="search-box"><Search size={19} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Buscar por nome, código ou informação" /></div><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Estante ou prateleira" /></label></div>
+          <div class="toolbar"><div class="search-box"><Search size={19} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Buscar por nome, código ou informação" /></div><button class="live-chat-open admin-live-chat-open" type="button" onclick={() => liveChatOpen = true}><Mic size={18} /> Conversar</button><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Estante ou prateleira" /></label></div>
           {@render WarehouseSearchResults()}
           {#if !search.trim() || warehouseAiSearch?.mode === 'fallback'}
             <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>QUANTIDADE</th><th>SITUAÇÃO</th><th></th></tr></thead><tbody>
@@ -1689,9 +1689,6 @@
       </section>
     {/if}
 
-    {#if user && userRole && liveChatOpen}
-      <GeminiLiveChat onclose={() => liveChatOpen = false} />
-    {/if}
   </main>
 {:else}
   <main class="entry-screen">
@@ -1708,6 +1705,10 @@
       {/if}
     </section>
   </main>
+{/if}
+
+{#if user && userRole && liveChatOpen}
+  <GeminiLiveChat onclose={() => liveChatOpen = false} />
 {/if}
 
 {#if imageZoom && selectedItem}
