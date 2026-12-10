@@ -1716,6 +1716,26 @@
           </div>
         {:else}
           <p class="ai-suggestion-notice">Sugestões da IA. Confira com a foto antes de salvar.</p>
+          <section class="ai-cadastro-chat" aria-label="Refinar sugestões com Gemini">
+            <div class="ai-cadastro-chat-heading">
+              <strong>Ajustar sugestões com Gemini</strong>
+              <span>Peça alterações nos campos usando a mesma foto. Ex.: use X como rótulo desta medida.</span>
+            </div>
+            {#if aiChatMessages.length}
+              <div class="ai-chat-history" aria-live="polite">
+                {#each aiChatMessages as message, index (`${index}-${message.role}`)}
+                  <p class:ai-chat-user={message.role === 'user'}>{message.content}</p>
+                {/each}
+              </div>
+            {/if}
+            <form class="ai-chat-compose" onsubmit={refineAiCadastro}>
+              <label for="ai-chat-input">Sua solicitação</label>
+              <textarea id="ai-chat-input" bind:value={aiChatInput} maxlength="500" rows="2" disabled={aiCadastroBusy} placeholder="Ex.: use X, Y e Z como rótulos das medidas."></textarea>
+              <button type="submit" class="quiet-button" disabled={aiCadastroBusy || !aiChatInput.trim()}>
+                {aiCadastroBusy ? 'Ajustando...' : 'Pedir ajuste'} <ArrowRight size={16} />
+              </button>
+            </form>
+          </section>
           {#each aiCadastroWarnings as warning}
             <p class="warehouse-warning">{warning}</p>
           {/each}
@@ -1730,26 +1750,6 @@
           {#if aiSuggestedDescription}
             <section class="ai-description-suggestion"><strong>Descrição sugerida</strong><p>{aiSuggestedDescription}</p></section>
           {/if}
-          <section class="ai-cadastro-chat" aria-label="Refinar sugestões com IA">
-            <div class="ai-cadastro-chat-heading">
-              <strong>Quer outro formato?</strong>
-              <span>Peça para a IA reorganizar os campos usando a mesma foto.</span>
-            </div>
-            {#if aiChatMessages.length}
-              <div class="ai-chat-history" aria-live="polite">
-                {#each aiChatMessages as message, index (`${index}-${message.role}`)}
-                  <p class:ai-chat-user={message.role === 'user'}>{message.content}</p>
-                {/each}
-              </div>
-            {/if}
-            <form class="ai-chat-compose" onsubmit={refineAiCadastro}>
-              <label for="ai-chat-input">Sua solicitação</label>
-              <textarea id="ai-chat-input" bind:value={aiChatInput} maxlength="500" rows="2" disabled={aiCadastroBusy} placeholder="Ex.: coloque cada medida em um campo separado."></textarea>
-              <button type="submit" class="quiet-button" disabled={aiCadastroBusy || !aiChatInput.trim()}>
-                {aiCadastroBusy ? 'Ajustando...' : 'Pedir ajuste'} <ArrowRight size={16} />
-              </button>
-            </form>
-          </section>
           {#if aiCadastroError}<p class="form-message error-message" role="alert">{aiCadastroError}</p>{/if}
           <div class="dialog-actions">
             <button type="button" class="quiet-button" onclick={closeAiCadastroPicker}>Cancelar</button>
