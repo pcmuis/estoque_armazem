@@ -3,7 +3,7 @@
   import { Mic, MicOff, X } from '@lucide/svelte';
   import {
     createGeminiLiveSession, searchInventoryWithGeminiLive,
-    type GeminiLiveStockResult
+    type GeminiLiveSession, type GeminiLiveStockResult
   } from './api';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -216,11 +216,13 @@
       return;
     }
     if (message.error) {
+      if (!connected) throw new Error('O Gemini não conseguiu iniciar a sessão de voz.');
       errorMessage = 'O Gemini não conseguiu iniciar a sessão de voz.';
       stopLiveSession();
       return;
     }
     if (message.goAway) {
+      if (!connected) throw new Error('A conexão com o Gemini foi encerrada antes de iniciar.');
       errorMessage = 'A conexão com o Gemini foi encerrada. Inicie outra sessão para continuar.';
       stopLiveSession();
       return;
@@ -258,6 +260,74 @@
       }
     }
     if (content.turnComplete) finishTurn();
+  }
+
+  function connectLiveSession(session: GeminiLiveSession, signal: AbortSignal) {
+    if (signal.aborted) return Promise.reject(new Error('A inicialização da conversa foi cancelada.'));
+    const connection = new WebSocket(
+      `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(session.token)}`
+    );
+    socket = connection;
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const failBeforeSetup = (message: string) => {
+        if (settled) return;
+        settled = true;
+        if (setupTimer) clearTimeout(setupTimer);
+        setupTimer = null;
+        if (socket === connection) socket = null;
+        if (connection.readyState === WebSocket.OPEN || connection.readyState === WebSocket.CONNECTING) {
+          userStopped = true;
+          connection.close(1000, 'Tentando modelo reserva');
+          userStopped = false;
+        }
+        reject(new Error(message));
+      };
+      const stopAfterSetupError = (message: string) => {
+        errorMessage = message;
+        stopLiveSession();
+      };
+
+      connection.onopen = () => {
+        try {
+          connection.send(JSON.stringify({ setup: session.setup }));
+        } catch {
+          failBeforeSetup('Não foi possível iniciar a conexão com o Gemini Live.');
+        }
+      };
+      connection.onmessage = (event) => {
+        void handleIncoming(event).then(() => {
+          if (connected && !settled) {
+            settled = true;
+            startController = null;
+            resolve();
+          }
+        }).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : 'Não foi possível processar a resposta de voz.';
+          if (!connected) failBeforeSetup(message);
+          else stopAfterSetupError(message);
+        });
+      };
+      connection.onerror = () => {
+        const message = 'Não foi possível conectar ao Gemini Live. Verifique a rede e tente novamente.';
+        if (!connected) failBeforeSetup(message);
+        else stopAfterSetupError(message);
+      };
+      connection.onclose = (event) => {
+        if (!connected) {
+          failBeforeSetup(event.reason || 'A conexão de voz foi encerrada antes de iniciar.');
+          return;
+        }
+        if (setupTimer) clearTimeout(setupTimer);
+        setupTimer = null;
+        if (!userStopped) status = 'Conexão encerrada.';
+        stopLiveSession();
+      };
+      setupTimer = setTimeout(() => {
+        failBeforeSetup('O Gemini demorou para iniciar. Tentando novamente com o modelo reserva.');
+      }, 20_000);
+    });
   }
 
   function stopLiveSession() {
@@ -314,38 +384,17 @@
       audioContext = new AudioContext();
       await audioContext.resume();
       status = 'Conectando ao Gemini Live...';
-      const session = await createGeminiLiveSession(controller.signal);
+      let session = await createGeminiLiveSession(controller.signal);
       if (controller.signal.aborted) return;
-      const connection = new WebSocket(
-        `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(session.token)}`
-      );
-      startController = null;
-      socket = connection;
-      connection.onopen = () => connection.send(JSON.stringify({ setup: session.setup }));
-      connection.onmessage = (event) => {
-        void handleIncoming(event).catch((error: unknown) => {
-          errorMessage = error instanceof Error ? error.message : 'Não foi possível processar a resposta de voz.';
-          stopLiveSession();
-        });
-      };
-      connection.onerror = () => {
-        errorMessage = 'Não foi possível conectar ao Gemini Live. Verifique a rede e tente novamente.';
-        stopLiveSession();
-      };
-      connection.onclose = (event) => {
-        const wasStarting = starting;
-        if (setupTimer) clearTimeout(setupTimer);
-        setupTimer = null;
-        if (wasStarting && !userStopped && !errorMessage) {
-          errorMessage = event.reason || 'A conexão de voz foi encerrada antes de iniciar.';
-        }
-        if (!userStopped && !errorMessage) status = 'Conexão encerrada.';
-        stopLiveSession();
-      };
-      setupTimer = setTimeout(() => {
-        errorMessage = 'O Gemini demorou para iniciar. Tente novamente.';
-        stopLiveSession();
-      }, 20_000);
+      try {
+        await connectLiveSession(session, controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted || session.fallback) throw error;
+        errorMessage = '';
+        status = 'Gemini 4 Live indisponível. Tentando Gemini 3.8 Live...';
+        session = await createGeminiLiveSession(controller.signal, true);
+        await connectLiveSession(session, controller.signal);
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       errorMessage = error instanceof Error ? error.message : 'Não foi possível iniciar a conversa por voz.';

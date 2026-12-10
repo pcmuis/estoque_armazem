@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import test from 'node:test';
-import { buildLiveStockResults, geminiLiveSetup } from '../api/_lib/gemini-live.ts';
+import {
+  buildLiveStockResults,
+  geminiLiveSetup,
+  geminiLiveModels,
+  geminiLiveSetupForModel,
+  geminiLiveReserveModel
+} from '../api/_lib/gemini-live.ts';
+import { shouldFailOverGemini, textModelCandidates } from '../api/_lib/gemini-models.ts';
 
 test('limits the Live session to a single read-only stock search tool', () => {
   const declarations = geminiLiveSetup.tools.flatMap(({ functionDeclarations }) => functionDeclarations);
@@ -10,6 +17,24 @@ test('limits the Live session to a single read-only stock search tool', () => {
   assert.deepEqual(declarations.map(({ name }) => name), ['buscar_estoque']);
   assert.match(geminiLiveSetup.systemInstruction.parts[0].text, /somente.*estoque/i);
   assert.match(geminiLiveSetup.systemInstruction.parts[0].text, /Não faça nem afirme.*alterações/i);
+  assert.equal(geminiLiveReserveModel, 'gemini-3.8-live');
+  assert.equal(geminiLiveSetupForModel(geminiLiveReserveModel).model, 'models/gemini-3.8-live');
+  assert.deepEqual(geminiLiveModels(), ['gemini-4-live', 'gemini-3.8-live']);
+  assert.deepEqual(geminiLiveModels(true), ['gemini-3.8-live']);
+});
+
+test('selects Gemini text and Live reserves only after provider failures', () => {
+  assert.deepEqual(textModelCandidates('models/gemini-3.5-flash-lite'), [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite'
+  ]);
+  assert.deepEqual(textModelCandidates('gemini-3.1-flash-lite'), ['gemini-3.1-flash-lite']);
+  assert.equal(shouldFailOverGemini(Object.assign(new Error('quota'), { status: 429 })), true);
+  assert.equal(shouldFailOverGemini(Object.assign(new Error('unavailable'), { status: 503 })), true);
+  assert.equal(shouldFailOverGemini(new Error('network failure')), true);
+  assert.equal(shouldFailOverGemini(Object.assign(new Error('unsupported model'), { status: 403 })), true);
+  assert.equal(shouldFailOverGemini(Object.assign(new Error('bad request'), { status: 400 })), true);
+  assert.equal(shouldFailOverGemini(Object.assign(new Error('invalid key'), { status: 401 })), false);
 });
 
 test('returns only bounded stock fields and never includes photo URLs or private metadata', () => {

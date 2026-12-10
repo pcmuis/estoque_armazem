@@ -1,7 +1,7 @@
 import { requireInventoryActor, UnauthorizedError } from '../_lib/firebase-auth.js';
 import type { VercelRequestLike, VercelResponseLike } from '../_lib/vercel-types.js';
 import { detectAiImageMimeType } from '../_lib/ai-image.js';
-import { callGemini, consumeModelCall } from './buscar.js';
+import { callGeminiWithRetry } from './buscar.js';
 import { normalizeDimensionLabel } from './cadastro-fields.js';
 
 type CadastroField = {
@@ -182,12 +182,7 @@ export default async function handler(request: VercelRequestLike, response: Verc
     if (!Number.isSafeInteger(rpmLimit) || rpmLimit < 1) {
       throw new Error('AI_RPM_LIMIT precisa ser um número inteiro positivo.');
     }
-    const limitReason = await consumeModelCall(projectId, dailyLimit, rpmLimit, uid);
-    if (limitReason) {
-      return response.status(200).json({ mode: 'fallback', fallbackReason: limitReason });
-    }
-
-    const raw = await callGemini({
+    const call = await callGeminiWithRetry({
       systemInstruction: {
         parts: [{
           text: 'Leia a imagem de forma cuidadosa e devolva somente dados comprovados nela. Não grave informações. Nunca revele ou transcreva dados pessoais.'
@@ -206,8 +201,12 @@ export default async function handler(request: VercelRequestLike, response: Verc
         thinkingConfig: { thinkingLevel: 'minimal' },
         temperature: 0.1
       }
-    }, 'cadastro');
-    const result = normalizeResult(raw);
+    }, 'cadastro', projectId, dailyLimit, rpmLimit, uid);
+    if (call.fallbackReason) {
+      return response.status(200).json({ mode: 'fallback', fallbackReason: call.fallbackReason });
+    }
+
+    const result = normalizeResult(call.result);
     if (!result) {
       console.warn('AI item completion returned an invalid structured response.');
       return response.status(502).json({ error: 'Não foi possível ler a imagem.' });

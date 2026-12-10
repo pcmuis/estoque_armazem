@@ -259,6 +259,16 @@
       return;
     }
 
+    if (warehouseAiSearch?.mode !== 'fallback') {
+      warehouseAbortController?.abort();
+      if (warehouseAiSearch === null) warehouseSearch = null;
+      warehouseLoading = false;
+      warehouseError = '';
+      warehouseDiagnosis = null;
+      warehouseDiagnosisError = '';
+      return;
+    }
+
     warehouseSearch = null;
     warehouseLoading = false;
     warehouseError = '';
@@ -1136,6 +1146,24 @@
     window.history.pushState({ inventoryItemId: item.id }, '', `#item-${encodeURIComponent(item.id)}`);
   }
 
+  async function openAiSiteDetails(itemId: string) {
+    let item: InventoryItem | null | undefined = findSiteInventoryItem(itemId);
+    if (!item) {
+      try {
+        item = await loadActiveItem(itemId);
+      } catch (error) {
+        console.error('Could not load the site search result:', { itemId, error });
+        warehouseAiNotice = 'Não foi possível carregar os detalhes deste produto.';
+        return;
+      }
+    }
+    if (!item) {
+      warehouseAiNotice = 'Este produto não está mais ativo no estoque.';
+      return;
+    }
+    openItemDetails(item);
+  }
+
   function handleBrowserBack(event: PopStateEvent) {
     if (event.state?.imageZoom && selectedItem) {
       imageZoom = true;
@@ -1397,6 +1425,22 @@
   function findSiteInventoryItem(itemId: string) {
     return aiSiteItems[itemId] ?? [...items, ...adminItems].find((item) => item.id === itemId);
   }
+  function warehouseAiResultMatchesLocation(result: NonNullable<AlmoxAiSearchResult['resultados']>[number]) {
+    const filter = locationFilter.trim().toLocaleLowerCase('pt-BR');
+    if (!filter) return true;
+    const location = result.fonte === 'site'
+      ? result.localizacao
+      : result.item.colunas
+        .filter(({ nome }) => /local|estante|prateleira|corredor|armario|gaveta|endereco/i.test(nome))
+        .map(({ valor }) => valor)
+        .join(' ');
+    return location.toLocaleLowerCase('pt-BR').includes(filter);
+  }
+  function warehouseAiVisibleResultCount() {
+    return warehouseAiSearch?.mode === 'ai'
+      ? (warehouseAiSearch.resultados ?? []).filter(warehouseAiResultMatchesLocation).length
+      : items.length;
+  }
   function itemTypeLabel(type: InventoryItem['itemType']) {
     return ({ piece: 'Peça', component: 'Componente', tool: 'Ferramenta', machine: 'Máquina' })[type];
   }
@@ -1547,12 +1591,14 @@
           <div class="section-heading"><div><p class="eyebrow">CATÁLOGO</p><h2>Materiais cadastrados</h2></div><div class="catalog-actions"><button class="quiet-button" onclick={reindexSearch} disabled={aiReindexBusy}>{aiReindexBusy ? `Reindexando ${aiReindexProgress.completed}/${aiReindexProgress.total}` : 'Reindexar busca'}</button><button class="primary-action" onclick={openNewItem}><Plus size={18} /> Novo item</button></div></div>
           <div class="toolbar"><div class="search-box"><Search size={19} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Buscar por nome, código ou informação" /></div><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Estante ou prateleira" /></label></div>
           {@render WarehouseSearchResults()}
-          <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>QUANTIDADE</th><th>SITUAÇÃO</th><th></th></tr></thead><tbody>
-            {#each adminSearchResults.slice(0, itemDisplayLimit).filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
-              <tr><td><div class="item-cell">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<span class="mini-placeholder"><Boxes size={18} /></span>{/if}<div><strong>{item.name}</strong><small>{item.category || 'Sem categoria'}</small></div></div></td><td>{item.code}</td><td>{locationLabel(item)}</td><td>{item.quantity} {item.unit}</td><td><span class="status-pill" class:status-empty={stockStatus(item) === 'empty'} class:status-low={stockStatus(item) === 'low'}>{item.active ? (stockStatus(item) === 'empty' ? 'SEM ESTOQUE' : stockStatus(item) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL') : 'INATIVO'}</span></td><td><div class="row-actions"><button class="icon-action" aria-label="Adicionar ao estoque" title="Adicionar ao estoque" onclick={() => openAdminMovement(item, 'entry')}><PackagePlus size={17} /></button><button class="icon-action" aria-label="Retirar do estoque" title="Retirar do estoque" onclick={() => openAdminMovement(item, 'withdrawal')}><ArrowDownLeft size={17} /></button><button class="icon-action" aria-label="Editar item" title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={18} /></button><button class="icon-action" aria-label="Excluir item" title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={17} /></button></div></td></tr>
-            {:else}<tr><td colspan="6"><p class="empty-state">Nenhum item encontrado.</p></td></tr>{/each}
-          </tbody></table></div>
-          {#if adminSearchResults.length > itemDisplayLimit}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'MOSTRAR MAIS'} <ChevronDown size={18} /></button>{/if}
+          {#if !search.trim() || warehouseAiSearch?.mode === 'fallback'}
+            <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>QUANTIDADE</th><th>SITUAÇÃO</th><th></th></tr></thead><tbody>
+              {#each adminSearchResults.slice(0, itemDisplayLimit).filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
+                <tr><td><div class="item-cell">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<span class="mini-placeholder"><Boxes size={18} /></span>{/if}<div><strong>{item.name}</strong><small>{item.category || 'Sem categoria'}</small></div></div></td><td>{item.code}</td><td>{locationLabel(item)}</td><td>{item.quantity} {item.unit}</td><td><span class="status-pill" class:status-empty={stockStatus(item) === 'empty'} class:status-low={stockStatus(item) === 'low'}>{item.active ? (stockStatus(item) === 'empty' ? 'SEM ESTOQUE' : stockStatus(item) === 'low' ? 'ESTOQUE BAIXO' : 'NORMAL') : 'INATIVO'}</span></td><td><div class="row-actions"><button class="icon-action" aria-label="Adicionar ao estoque" title="Adicionar ao estoque" onclick={() => openAdminMovement(item, 'entry')}><PackagePlus size={17} /></button><button class="icon-action" aria-label="Retirar do estoque" title="Retirar do estoque" onclick={() => openAdminMovement(item, 'withdrawal')}><ArrowDownLeft size={17} /></button><button class="icon-action" aria-label="Editar item" title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={18} /></button><button class="icon-action" aria-label="Excluir item" title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={17} /></button></div></td></tr>
+              {:else}<tr><td colspan="6"><p class="empty-state">Nenhum item encontrado.</p></td></tr>{/each}
+            </tbody></table></div>
+            {#if adminSearchResults.length > itemDisplayLimit}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'MOSTRAR MAIS'} <ChevronDown size={18} /></button>{/if}
+          {/if}
         </section>
       {:else if page === 'employees'}
         <section class="content-section records-page">
@@ -1612,32 +1658,34 @@
       </section>
     {:else}
       <section class="inventory-page">
-        <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div><p>{items.length} {items.length === 1 ? 'resultado' : 'resultados'}</p></div>
+        <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div><p>{search.trim() && !warehouseAiSearch ? 'Buscando...' : `${warehouseAiVisibleResultCount()} ${warehouseAiVisibleResultCount() === 1 ? 'resultado' : 'resultados'}`}</p></div>
         <div class="inventory-search-row">
           <div class="search-box main-search"><Search size={21} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Nome, código ou informação adicional" aria-label="Buscar materiais" /><kbd>↵</kbd></div>
           <button class="live-chat-open" type="button" onclick={() => liveChatOpen = true}><Mic size={18} /> Conversar</button>
         </div>
         <div class="quick-filter-row"><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Filtrar por estante ou prateleira" /></label><span><span class="dot normal-dot"></span>Disponível <span class="dot low-dot"></span>Baixo <span class="dot empty-dot"></span>Zerado</span></div>
-        {#if search.trim()}<div class="inventory-section-heading"><h2>A5</h2></div>{/if}
-        {#if items.length}
-          <div class="inventory-grid">{#each items.slice(0, itemDisplayLimit).filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
-            <div class="inventory-card-row" class:has-item-actions={userRole === 'employee'}>
-              <button type="button" class="inventory-card" onclick={() => openItemDetails(item)}>
-                <div class="card-image">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
-                <div class="card-body"><div class="card-heading"><span class="eyebrow">{item.code}</span><span class="status-mark" class:mark-empty={stockStatus(item) === 'empty'} class:mark-low={stockStatus(item) === 'low'}></span></div><h2>{item.name}</h2><p class="card-location">{locationLabel(item)}</p><div class="card-footer"><strong class:danger-text={item.quantity === 0}>{#if item.quantity === 0}SEM ESTOQUE{:else}{item.quantity} <span>{item.unit}</span>{/if}</strong></div></div>
-              </button>
-              {#if userRole === 'employee'}
-                <div class="inventory-card-actions">
-                  {#if employee?.canAdd}                  <button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { openItemDetails(item); movementType = 'entry'; }}><PackagePlus size={19} /></button>{/if}
-                  <button type="button" class="icon-action inventory-card-text-action" aria-label={`Editar ${item.name}`} title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={16} /><span>Editar</span></button>
-                  <button type="button" class="icon-action inventory-card-text-action inventory-delete-action" aria-label={`Excluir ${item.name}`} title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={16} /><span>Excluir</span></button>
-                </div>
+        {#if search.trim() && warehouseAiSearch?.mode === 'fallback'}<div class="inventory-section-heading"><h2>A5</h2></div>{/if}
+        {#if !search.trim() || warehouseAiSearch?.mode === 'fallback'}
+          {#if items.length}
+            <div class="inventory-grid">{#each items.slice(0, itemDisplayLimit).filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
+              <div class="inventory-card-row" class:has-item-actions={userRole === 'employee'}>
+                <button type="button" class="inventory-card" onclick={() => openItemDetails(item)}>
+                  <div class="card-image">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
+                  <div class="card-body"><div class="card-heading"><span class="eyebrow">{item.code}</span><span class="status-mark" class:mark-empty={stockStatus(item) === 'empty'} class:mark-low={stockStatus(item) === 'low'}></span></div><h2>{item.name}</h2><p class="card-location">{locationLabel(item)}</p><div class="card-footer"><strong class:danger-text={item.quantity === 0}>{#if item.quantity === 0}SEM ESTOQUE{:else}{item.quantity} <span>{item.unit}</span>{/if}</strong></div></div>
+                </button>
+                {#if userRole === 'employee'}
+                  <div class="inventory-card-actions">
+                    {#if employee?.canAdd}                  <button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { openItemDetails(item); movementType = 'entry'; }}><PackagePlus size={19} /></button>{/if}
+                    <button type="button" class="icon-action inventory-card-text-action" aria-label={`Editar ${item.name}`} title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={16} /><span>Editar</span></button>
+                    <button type="button" class="icon-action inventory-card-text-action inventory-delete-action" aria-label={`Excluir ${item.name}`} title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={16} /><span>Excluir</span></button>
+                  </div>
               {/if}
-            </div>
-          {/each}</div>
-        {:else}<div class="empty-stock"><Boxes size={27} /><p>Nenhum material encontrado.</p><span>Confira o código ou tente outro termo.</span></div>{/if}
+              </div>
+            {/each}</div>
+          {:else}<div class="empty-stock"><Boxes size={27} /><p>Nenhum material encontrado.</p><span>Confira o código ou tente outro termo.</span></div>{/if}
+        {/if}
         {@render WarehouseSearchResults()}
-        {#if hasMoreItems}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'MOSTRAR MAIS'} <ChevronDown size={18} /></button>{/if}
+        {#if hasMoreItems && (!search.trim() || warehouseAiSearch?.mode === 'fallback')}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'MOSTRAR MAIS'} <ChevronDown size={18} /></button>{/if}
       </section>
     {/if}
 
@@ -1904,6 +1952,7 @@
         {/if}
       </div>
       {#if warehouseAiLoading}<p class="warehouse-loading">Consultando IA...</p>{/if}
+      {#if !warehouseAiLoading && !warehouseAiSearch}<p class="warehouse-loading" role="status">Preparando busca com Gemini...</p>{/if}
       {#if warehouseAiSearch?.mode === 'fallback'}
         <p class="warehouse-warning" role="status">{warehouseAiSearch.message ?? (
           warehouseAiSearch.fallbackReason === 'provider_busy'
@@ -1934,9 +1983,10 @@
           <p class="warehouse-warning">{warning}</p>
         {/each}
         <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
-        {#if warehouseResults.length}
+        {@const filteredWarehouseResults = warehouseResults.filter(warehouseAiResultMatchesLocation)}
+        {#if filteredWarehouseResults.length}
             <div class="warehouse-results">
-              {#each warehouseResults as item}
+              {#each filteredWarehouseResults as item}
                 <article class="warehouse-card">
                   <div class="warehouse-item-heading">
                     <div><h3>{item.nome}</h3><span>{item.codigo}</span></div>
@@ -1961,26 +2011,20 @@
               {/each}
             </div>
         {:else}
-          <p class="warehouse-warning">A IA não encontrou itens do almoxarifado; resultados da busca normal.</p>
-          {#if warehouseSearch?.itens.length}
-            {@render WarehouseSimpleItems(warehouseSearch.itens)}
-          {:else if userRole === 'admin'}
-            <p class="warehouse-empty">{warehouseSearch?.mensagemSemResultado ?? 'Nenhum resultado no almoxarifado.'}</p>
-            {@render WarehouseDiagnosisPanel()}
-          {:else}
-            <p class="warehouse-empty">Nenhum item encontrado no almoxarifado. Se a planilha foi atualizada hoje, avise o administrador.</p>
-          {/if}
+          <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do almoxarifado corresponde à localização.' : 'Nenhum item selecionado no almoxarifado.'}</p>
         {/if}
         <div class="inventory-section-heading"><h2>Site</h2></div>
-        {#if siteResults.length}
+        {@const filteredSiteResults = siteResults.filter(warehouseAiResultMatchesLocation)}
+        {#if filteredSiteResults.length}
             <div class="warehouse-results">
-              {#each siteResults as item}
+              {#each filteredSiteResults as item}
                 {@const inventoryItem = findSiteInventoryItem(item.id)}
                 <article class="warehouse-card">
                   <div class="warehouse-item-heading">
                     <div><h3>{item.nome}</h3><span>{item.codigo}</span></div>
                     <span class="warehouse-situation" class:warehouse-negative={item.quantidade < 0}>{item.situacao}</span>
                   </div>
+                  <p class="warehouse-calculation">{item.localizacao || 'Localização não cadastrada'}</p>
                   {#each item.fotos as photo}
                     {@const image = inventoryItem ? itemImages(inventoryItem)[photo.indice] : ''}
                     {#if image}
@@ -2007,11 +2051,14 @@
                       {/if}
                     </div>
                   {/if}
+                  <div class="warehouse-movement-actions">
+                    <button type="button" class="quiet-button" onclick={() => void openAiSiteDetails(item.id)}>Ver ficha</button>
+                  </div>
                 </article>
               {/each}
             </div>
         {:else}
-          <p class="warehouse-empty">Nenhum resultado no site.</p>
+          <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do site corresponde à localização.' : 'Nenhum resultado no site.'}</p>
         {/if}
       {:else if warehouseSearch}
         {#each warehouseSearch.avisos as warning}

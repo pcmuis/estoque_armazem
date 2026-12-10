@@ -154,7 +154,7 @@ https://docs.google.com/spreadsheets/d/ABC123/edit
 
 ## Busca com IA (Gemini)
 
-A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas não grava lançamentos. Retiradas e entradas do almoxarifado continuam exigindo o cartão de confirmação; movimentações de produtos do site usam o fluxo já existente. A busca normal e o estoque A5 continuam disponíveis quando a IA estiver desligada ou indisponível.
+A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas não grava lançamentos. Quando a busca inicial não encontra itens ou encontra correspondências fracas, o Gemini pode expandir os termos; o servidor então busca novamente nos estoques reais e pede ao modelo para selecionar os resultados. Se o modelo textual primário falhar, a aplicação tenta `gemini-3.1-flash-lite`; o Live tenta `gemini-3.8-live` se `gemini-4-live` falhar ao iniciar. A busca normal fica como fallback quando a IA e a reserva estão indisponíveis ou a IA está desligada; códigos exatos continuam sendo tratados diretamente. Retiradas e entradas do almoxarifado continuam exigindo o cartão de confirmação; movimentações de produtos do site usam o fluxo já existente.
 
 ### Criar a chave no AI Studio
 
@@ -167,6 +167,7 @@ A IA interpreta perguntas sobre o almoxarifado e os produtos ativos do site, mas
 
 - Use `AI_MODEL=gemini-3.5-flash-lite`. Confira os limites atuais em **AI Studio > Rate limits**; eles dependem do projeto e podem mudar.
 - `AI_DAILY_LIMIT=0` mantém o modelo desligado. Cada usuário também tem limite de 10 perguntas por minuto; `AI_RPM_LIMIT=7` limita chamadas por instância.
+- Uma busca com correspondência fraca pode usar uma chamada extra do Gemini para expandir termos antes de selecionar itens; a leitura de fotos, quando necessária, também conta separadamente. Falhas do provedor (por exemplo, 429/5xx) tentam o modelo reserva e consomem chamadas adicionais; `AI_DAILY_LIMIT` continua sendo um limite geral do app e não é ultrapassado para tentar a reserva.
 - Para desligar a IA sem interromper a busca normal, defina `AI_DAILY_LIMIT=0` no Vercel e faça um novo deploy. A API passa a responder com fallback para busca simples; o A5 e a pesquisa normal continuam funcionando.
 
 ### Configurar no Vercel

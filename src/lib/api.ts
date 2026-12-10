@@ -226,6 +226,7 @@ type SiteAiItemResult = {
   situacao: 'Disponível' | 'Baixo' | 'Zerado' | 'Negativo';
   quantidade: number;
   unidade: string;
+  localizacao: string;
   fotos: { indice: number; origem: 'foto' | 'cache'; evidencia: string | null; lidoEm: string | null }[];
 };
 
@@ -471,9 +472,10 @@ export type GeminiLiveStockResult = {
 export type GeminiLiveSession = {
   token: string;
   setup: Record<string, unknown>;
+  fallback?: boolean;
 };
 
-export async function createGeminiLiveSession(signal?: AbortSignal): Promise<GeminiLiveSession> {
+export async function createGeminiLiveSession(signal?: AbortSignal, forceReserve = false): Promise<GeminiLiveSession> {
   const { auth } = getFirebaseServices();
   const currentUser = auth.currentUser;
   if (!currentUser) throw new Error('Entre no sistema novamente para iniciar a conversa.');
@@ -482,7 +484,7 @@ export async function createGeminiLiveSession(signal?: AbortSignal): Promise<Gem
   const request = () => fetch('/api/ai/buscar', {
     method: 'POST',
     headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'live-token' }),
+    body: JSON.stringify({ action: 'live-token', forceReserve }),
     signal
   });
   let response = await request();

@@ -2,6 +2,11 @@ import type { AlmoxCandidate } from './almox.js';
 import type { SiteCandidate } from './ai-site.js';
 
 export const geminiLiveModel = 'gemini-4-live';
+export const geminiLiveReserveModel = 'gemini-3.8-live';
+
+export function geminiLiveModels(forceReserve = false) {
+  return forceReserve ? [geminiLiveReserveModel] : [geminiLiveModel, geminiLiveReserveModel];
+}
 
 export const geminiLiveSetup = {
   model: `models/${geminiLiveModel}`,
@@ -34,6 +39,10 @@ export const geminiLiveSetup = {
     }]
   }]
 } as const;
+
+export function geminiLiveSetupForModel(model: string) {
+  return { ...geminiLiveSetup, model: `models/${model}` };
+}
 
 export type LiveStockResult = {
   fonte: 'almox' | 'site';
