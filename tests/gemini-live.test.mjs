@@ -38,6 +38,7 @@ test('normal warehouse consultations do not render duplicate AI stock sections',
 
   assert.doesNotMatch(app, /<h2>Resultados completos do almoxarifado<\/h2>/);
   assert.doesNotMatch(app, /Os resultados completos do almoxarifado aparecem abaixo/);
+  assert.doesNotMatch(app, /Consultando IA|Preparando busca com Gemini|Não encontrei itens correspondentes/);
   assert.match(app, /\{#if warehouseAiSearch\?\.mode === 'ai' && \(warehouseAiSearch\.intencao === 'retirar' \|\| warehouseAiSearch\.intencao === 'entrada'\)\}/);
 });
 

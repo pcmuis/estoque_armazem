@@ -2190,23 +2190,6 @@
 {#snippet WarehouseSearchResults()}
   {#if search.trim()}
     <section class="warehouse-search-section" aria-live="polite">
-      {#if warehouseAiLoading}<p class="warehouse-loading">Consultando IA...</p>{/if}
-      {#if !warehouseAiLoading && !warehouseAiSearch}<p class="warehouse-loading" role="status">Preparando busca com Gemini...</p>{/if}
-      {#if warehouseAiSearch?.mode === 'fallback'}
-        <p class="warehouse-warning" role="status">{warehouseAiSearch.message ?? (
-          warehouseAiSearch.fallbackReason === 'provider_busy'
-            ? 'IA ocupada agora. Resultado da busca simples.'
-            : warehouseAiSearch.fallbackReason === 'timeout'
-              ? 'A IA demorou para responder. Resultado da busca simples.'
-              : warehouseAiSearch.fallbackReason === 'rate_limit'
-                ? 'Limite por minuto atingido. Tente novamente em 60 segundos.'
-                : warehouseAiSearch.fallbackReason === 'quota'
-                  ? 'Limite diário da IA atingido. Resultado da busca simples.'
-                  : warehouseAiSearch.fallbackReason === 'disabled'
-                    ? 'Recurso desligado. Resultado da busca simples.'
-                    : 'IA indisponível. Resultado da busca simples.'
-        )}</p>
-      {/if}
       {#if warehouseSearch}
         <div class="inventory-section-heading">
           <h2>Almoxarifado{#if warehouseSearch.dataExportacao} · exportação de {formatWarehouseDate(warehouseSearch.dataExportacao)}{/if}</h2>
@@ -2321,7 +2304,7 @@
         {/if}
       {/if}
       {#if warehouseSearch}
-        {#each warehouseSearch.avisos as warning}
+        {#each [...new Set(warehouseSearch.avisos)] as warning}
           <p class="warehouse-warning">{warning}</p>
         {/each}
         {#if warehouseSearch.itens.length}
