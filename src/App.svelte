@@ -62,8 +62,10 @@
   let maintenanceHistoryAbortController: AbortController | null = null;
   let warehouseSearch = $state<WarehouseSearchResult | null>(null);
   let warehouseLoading = $state(false);
+  let warehouseLoadingMore = $state(false);
   let warehouseError = $state('');
   let warehouseAbortController: AbortController | null = null;
+  let warehouseMoreAbortController: AbortController | null = null;
   let warehouseAiSearch = $state<AlmoxAiSearchResult | null>(null);
   let warehouseAiLoading = $state(false);
   let warehouseAiNotice = $state('');
@@ -257,6 +259,8 @@
     const searchPage = (userRole === 'employee' && page === 'overview') ||
       (userRole === 'admin' && page === 'items');
     if (!user || !userRole || !searchPage || selectedItem || !term) {
+      warehouseMoreAbortController?.abort();
+      warehouseLoadingMore = false;
       warehouseSearch = null;
       warehouseLoading = false;
       warehouseError = '';
@@ -265,17 +269,9 @@
       return;
     }
 
-    if (warehouseAiSearch?.mode !== 'fallback') {
-      warehouseAbortController?.abort();
-      if (warehouseAiSearch === null) warehouseSearch = null;
-      warehouseLoading = false;
-      warehouseError = '';
-      warehouseDiagnosis = null;
-      warehouseDiagnosisError = '';
-      return;
-    }
-
     warehouseSearch = null;
+    warehouseMoreAbortController?.abort();
+    warehouseLoadingMore = false;
     warehouseLoading = false;
     warehouseError = '';
     warehouseDiagnosis = null;
@@ -299,6 +295,8 @@
     return () => {
       clearTimeout(timer);
       controller.abort();
+      warehouseMoreAbortController?.abort();
+      warehouseLoadingMore = false;
       if (warehouseAbortController === controller) warehouseAbortController = null;
     };
   });
@@ -386,6 +384,14 @@
     return item.quantidadeExportada !== null && item.variacao !== null &&
       item.quantidadeAtual !== null && item.quantidadeInvalidaLinha === null &&
       item.linhasAjustesInvalidas.length === 0;
+  }
+
+  function warehouseItemName(item: WarehouseSearchItem) {
+    const nameColumn = item.colunas.find((column) =>
+      ['nome', 'nomedoitem', 'nomedapeca', 'item', 'material', 'peca']
+        .includes(normalize(column.nome).replace(/[^a-z0-9]/g, ''))
+    );
+    return nameColumn?.valor || item.codigo;
   }
 
   function openAlmoxMovement(item: MovableWarehouseItem, nome: string, tipo: AlmoxMovementType, quantidade = 1) {
@@ -544,6 +550,28 @@
     }, delay);
   }
 
+  async function loadMoreWarehouseResults() {
+    const term = search.trim();
+    if (!term || !warehouseSearch || warehouseLoadingMore ||
+        warehouseSearch.itens.length >= warehouseSearch.totalEncontrados) return;
+    warehouseMoreAbortController?.abort();
+    const controller = new AbortController();
+    warehouseMoreAbortController = controller;
+    warehouseLoadingMore = true;
+    try {
+      const pageResult = await searchAlmoxarifado(term, controller.signal, warehouseSearch.itens.length);
+      if (controller.signal.aborted || search.trim() !== term || !warehouseSearch) return;
+      warehouseSearch = { ...pageResult, itens: [...warehouseSearch.itens, ...pageResult.itens] };
+    } catch (error) {
+      if (!controller.signal.aborted && search.trim() === term) {
+        warehouseError = error instanceof Error ? error.message : 'Não foi possível carregar mais itens.';
+      }
+    } finally {
+      if (!controller.signal.aborted) warehouseLoadingMore = false;
+      if (warehouseMoreAbortController === controller) warehouseMoreAbortController = null;
+    }
+  }
+
   async function requestWarehouseAi(term = search.trim()) {
     if (!term || term.length > 200 || warehouseAiCooldownUntil > Date.now()) return;
     warehouseAiAbortController?.abort();
@@ -589,6 +617,12 @@
         avisos: result.avisos ?? [],
         itens: [],
         totalItens: 0,
+        totalEncontrados: 0,
+        termosUsados: [],
+        termosNaoEncontrados: [],
+        sugestoes: [],
+        offset: 0,
+        limite: 40,
         mensagemSemResultado: null
       };
       if (item.fonte === 'almox') {
@@ -1985,12 +2019,15 @@
 {#snippet WarehouseSimpleItems(results: WarehouseSearchItem[])}
   <div class="warehouse-results">
     {#each results as item}
-      {@const itemName = item.colunas.find((column) => normalize(column.nome) === 'nome')?.valor || item.codigo}
+      {@const itemName = warehouseItemName(item)}
       <article class="warehouse-card">
         <div class="warehouse-item-heading">
           <div><h3>{itemName}</h3><span>{item.codigo}</span></div>
           {#if item.duplicado}<span class="warehouse-duplicate">Código duplicado</span>{/if}
         </div>
+        {#if item.encontradoEm?.length}
+          <p class="warehouse-found-in">Encontrado em: {item.encontradoEm.join(', ')}</p>
+        {/if}
         {#if item.quantidadeInvalidaLinha !== null}
           <p class="warehouse-error">Quantidade inválida (linha {item.quantidadeInvalidaLinha})</p>
         {:else if item.quantidadeAtual === null}
@@ -2056,6 +2093,23 @@
                     : 'IA indisponível. Resultado da busca simples.'
         )}</p>
       {/if}
+      {#if warehouseSearch}
+        <div class="inventory-section-heading">
+          <h2>Resultados completos do almoxarifado</h2>
+          <span>{warehouseSearch.totalEncontrados} {warehouseSearch.totalEncontrados === 1 ? 'item encontrado' : 'itens encontrados'}</span>
+        </div>
+        {#if warehouseSearch.termosUsados.length}
+          <div class="warehouse-search-terms" aria-label="Termos reconhecidos">
+            {#each warehouseSearch.termosUsados as term}<span>{term}</span>{/each}
+          </div>
+        {/if}
+        {#if warehouseSearch.termosNaoEncontrados.length}
+          <p class="warehouse-warning">Não encontrei: {warehouseSearch.termosNaoEncontrados.join(', ')}.</p>
+        {/if}
+        {#if warehouseSearch.sugestoes.length}
+          <p class="warehouse-search-suggestions">Você quis dizer: {warehouseSearch.sugestoes.join(', ')}?</p>
+        {/if}
+      {/if}
       {#if warehouseAiSearch?.mode === 'ai'}
         {@const aiResults = warehouseAiSearch.resultados ?? []}
         {@const warehouseResults = aiResults.filter((item) => item.fonte === 'almox')}
@@ -2071,7 +2125,8 @@
           <p class="warehouse-warning">{warning}</p>
         {/each}
         <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
-        {@const filteredWarehouseResults = warehouseResults.filter(warehouseAiResultMatchesLocation)}
+        {@const isAiMovement = warehouseAiSearch.intencao === 'retirar' || warehouseAiSearch.intencao === 'entrada'}
+        {@const filteredWarehouseResults = isAiMovement ? warehouseResults.filter(warehouseAiResultMatchesLocation) : []}
         {#if filteredWarehouseResults.length}
             <div class="warehouse-results">
               {#each filteredWarehouseResults as item}
@@ -2099,7 +2154,7 @@
               {/each}
             </div>
         {:else}
-          <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do almoxarifado corresponde à localização.' : 'Nenhum item selecionado no almoxarifado.'}</p>
+          <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do almoxarifado corresponde à localização.' : 'Os resultados completos do almoxarifado aparecem abaixo.'}</p>
         {/if}
         <div class="inventory-section-heading"><h2>Site</h2></div>
         {@const filteredSiteResults = siteResults.filter(warehouseAiResultMatchesLocation)}
@@ -2148,18 +2203,24 @@
         {:else}
           <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do site corresponde à localização.' : 'Nenhum resultado no site.'}</p>
         {/if}
-      {:else if warehouseSearch}
+      {/if}
+      {#if warehouseSearch}
         {#each warehouseSearch.avisos as warning}
           <p class="warehouse-warning">{warning}</p>
         {/each}
         {#if warehouseSearch.itens.length}
           {@render WarehouseSimpleItems(warehouseSearch.itens)}
+          {#if warehouseSearch.itens.length < warehouseSearch.totalEncontrados}
+            <button type="button" class="load-more" onclick={() => void loadMoreWarehouseResults()} disabled={warehouseLoadingMore}>
+              {warehouseLoadingMore ? 'Carregando...' : 'Mostrar mais'}
+            </button>
+          {/if}
         {:else if !warehouseLoading && !warehouseError}
           {#if userRole === 'admin'}
             <p class="warehouse-empty">{warehouseSearch.mensagemSemResultado ?? 'Nenhum resultado no almoxarifado.'}</p>
             {@render WarehouseDiagnosisPanel()}
           {:else}
-            <p class="warehouse-empty">Nenhum item encontrado no almoxarifado. Se a planilha foi atualizada hoje, avise o administrador.</p>
+            <p class="warehouse-empty">{warehouseSearch.mensagemSemResultado ?? 'Nenhum item encontrado no almoxarifado. Se a planilha foi atualizada hoje, avise o administrador.'}</p>
           {/if}
         {/if}
       {/if}

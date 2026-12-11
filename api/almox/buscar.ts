@@ -11,8 +11,14 @@ export default async function handler(request: VercelRequestLike, response: Verc
 
   try {
     await requireInventoryActor(request);
-    const query = new URL(request.url ?? '/', 'http://localhost').searchParams.get('q') ?? '';
+    const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
+    const query = searchParams.get('q') ?? '';
     if (!query.trim()) return response.status(400).json({ error: 'Informe um texto para buscar.' });
+    const offsetText = searchParams.get('offset') ?? '0';
+    const offset = Number(offsetText);
+    if (!/^\d+$/.test(offsetText) || !Number.isSafeInteger(offset) || offset < 0) {
+      return response.status(400).json({ error: 'A página da busca é inválida.' });
+    }
 
     const [exportRows, adjustmentRows, synonymRows] = await Promise.all([
       readGoogleSheetTab('Exportacao', 'A1:ZZ'),
@@ -37,8 +43,14 @@ export default async function handler(request: VercelRequestLike, response: Verc
     return response.status(200).json({
       dataExportacao: exportDate?.toISOString() ?? null,
       avisos,
-      itens: searchResult.itens,
+      itens: searchResult.itens.slice(offset, offset + 40),
       totalItens: searchResult.totalItens,
+      totalEncontrados: searchResult.totalEncontrados,
+      termosUsados: searchResult.termosUsados,
+      termosNaoEncontrados: searchResult.termosNaoEncontrados,
+      sugestoes: searchResult.sugestoes,
+      offset,
+      limite: 40,
       mensagemSemResultado: searchResult.mensagemSemResultado
     });
   } catch (error) {

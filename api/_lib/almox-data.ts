@@ -1,3 +1,5 @@
+import { findMinimumStockIndex, matchWarehouseItems } from './search-match.ts';
+
 export type SheetColumn = { nome: string; valor: string };
 export type WarehouseItem = {
   codigo: string;
@@ -8,12 +10,17 @@ export type WarehouseItem = {
   colunas: SheetColumn[];
   quantidadeInvalidaLinha: number | null;
   linhasAjustesInvalidas: number[];
+  encontradoEm: string[];
 };
 
 export type WarehouseItemsResult = {
   itens: WarehouseItem[];
   avisos: string[];
   totalItens: number;
+  totalEncontrados: number;
+  termosUsados: string[];
+  termosNaoEncontrados: string[];
+  sugestoes: string[];
   mensagemSemResultado: string | null;
 };
 
@@ -57,7 +64,8 @@ export function parseSheetNumber(value: string | undefined) {
 export function findWarehouseHeaderIndexes(headers: string[]) {
   const normalizedHeaders = headers.map((header) => normalize(header).replace(/[^a-z0-9]/g, ''));
   return {
-    codeIndex: normalizedHeaders.findIndex((header) => ['codigo', 'cod', 'codigodoitem'].includes(header)),
+    codeIndex: normalizedHeaders.findIndex((header) =>
+      ['codigo', 'cod', 'codigodoitem', 'codigodapeca'].includes(header)),
     quantityIndex: normalizedHeaders.findIndex((header) =>
       ['quantidade', 'qtd', 'qtde'].includes(header))
   };
@@ -71,40 +79,6 @@ export function warehouseHeadersError(headers: string[], missing: 'codigo' | 'qu
       ? 'a coluna obrigatória Codigo (ou Código)'
       : 'a coluna obrigatória Quantidade (ou Qtd)';
   return `A aba Exportacao está sem ${missingLabel}. Cabeçalhos encontrados na linha 3: ${found.length ? found.join(', ') : '(nenhum)'}. Confira também se o nome da aba é exatamente Exportacao, sem acento.`;
-}
-
-function findHeader(headers: string[], choices: string[]) {
-  const normalizedChoices = new Set(choices.map((choice) => normalize(choice).replace(/[^a-z0-9]/g, '')));
-  return headers.findIndex((header) => normalizedChoices.has(normalize(header).replace(/[^a-z0-9]/g, '')));
-}
-
-function replaceWholeTerm(text: string, from: string, to: string) {
-  const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return text.replace(new RegExp(`(^| )${escaped}(?= |$)`, 'g'), (_match, prefix: string) => `${prefix}${to}`);
-}
-
-function searchWords(query: string, synonyms: string[][], digitIndex: number, useIndex: number) {
-  let expanded = normalize(query);
-  const replacements = synonyms
-    .map((row) => ({ from: normalize(row[digitIndex] ?? ''), to: normalize(row[useIndex] ?? '') }))
-    .filter((synonym) => synonym.from && synonym.to)
-    .sort((left, right) => right.from.length - left.from.length);
-
-  for (const synonym of replacements) {
-    expanded = replaceWholeTerm(expanded, synonym.from, synonym.to);
-  }
-
-  return expanded.split(' ').filter(Boolean).map((word) => new Set([
-    word,
-    ...replacements.filter((synonym) => synonym.from === word).map((synonym) => synonym.to)
-  ]));
-}
-
-function makeSearchText(columns: SheetColumn[]) {
-  return normalize(columns
-    .filter((column) => normalize(column.nome) !== 'feito por')
-    .map((column) => column.valor)
-    .join(' '));
 }
 
 export function parseAdjustmentDate(value: string | undefined) {
@@ -128,17 +102,12 @@ export function createWarehouseItems(
 ): WarehouseItemsResult {
   const headers = exportRows[2] ?? [];
   const { codeIndex, quantityIndex } = findWarehouseHeaderIndexes(headers);
+  const minimumStockIndex = findMinimumStockIndex(headers);
   if (codeIndex < 0 || quantityIndex < 0) {
     throw new Error(warehouseHeadersError(headers, codeIndex < 0 && quantityIndex < 0
       ? 'ambas'
       : codeIndex < 0 ? 'codigo' : 'quantidade'));
   }
-
-  const synonymHeaders = synonymRows[0] ?? [];
-  const digitIndex = findHeader(synonymHeaders, ['Digitado']);
-  const useIndex = findHeader(synonymHeaders, ['Use este termo']);
-  const synonyms = digitIndex < 0 || useIndex < 0 ? [] : synonymRows.slice(1);
-  const words = searchWords(query, synonyms, Math.max(0, digitIndex), Math.max(0, useIndex));
 
   const codeCounts = new Map<string, number>();
   const exportItems = exportRows.slice(3).flatMap((row, index) => {
@@ -152,6 +121,7 @@ export function createWarehouseItems(
     return [{
       codigo,
       quantidade: parseSheetNumber(row[quantityIndex]),
+      estoqueMinimo: minimumStockIndex < 0 ? null : parseSheetNumber(row[minimumStockIndex]),
       quantityRow,
       columns
     }];
@@ -189,19 +159,9 @@ export function createWarehouseItems(
     adjustmentsByCode.set(codigo, summary);
   }
 
-  const matchingItems = exportItems.filter(({ columns }) => {
-    const text = makeSearchText(columns);
-    return words.every((alternatives) => [...alternatives].some((word) => text.includes(word)));
-  });
-  const itens = matchingItems
-    .map(({ codigo, quantidade, quantityRow, columns }) => {
+  const allItems = exportItems
+    .map(({ codigo, quantidade, estoqueMinimo, quantityRow, columns }) => {
       const adjustmentSummary = adjustmentsByCode.get(codigo) ?? { total: 0, invalidLines: [], uncertain: false };
-      if (quantidade === null) {
-        warnings.add(`Quantidade inválida na Exportacao, linha ${quantityRow}, código ${codigo}; item fora do cálculo.`);
-      }
-      if (!exportDate && adjustmentRows.length > 1) {
-        warnings.add('A data de exportação está vazia ou inválida; o saldo atual não pode ser calculado.');
-      }
       const quantityKnown = quantidade !== null && adjustmentSummary.invalidLines.length === 0 &&
         !adjustmentSummary.uncertain && Boolean(exportDate);
       return {
@@ -214,22 +174,41 @@ export function createWarehouseItems(
         duplicado: (codeCounts.get(codigo) ?? 0) > 1,
         colunas: columns.filter((column) => normalize(column.nome) !== 'feito por'),
         quantidadeInvalidaLinha: quantidade === null ? quantityRow : null,
-        linhasAjustesInvalidas: [...adjustmentSummary.invalidLines]
+        linhasAjustesInvalidas: [...adjustmentSummary.invalidLines],
+        encontradoEm: [],
+        estoqueMinimo
       };
-    })
-    .sort((left, right) => left.codigo.localeCompare(right.codigo, 'pt-BR', { numeric: true, sensitivity: 'base' }))
-    .slice(0, 100);
+    });
+  const search = matchWarehouseItems(query, allItems, headers, synonymRows);
+  for (const { item } of search.correspondencias) {
+    if (item.quantidadeInvalidaLinha !== null) {
+      warnings.add(`Quantidade inválida na Exportacao, linha ${item.quantidadeInvalidaLinha}, código ${item.codigo}; item fora do cálculo.`);
+    }
+    if (!exportDate && adjustmentRows.length > 1) {
+      warnings.add('A data de exportação está vazia ou inválida; o saldo atual não pode ser calculado.');
+    }
+  }
+  const itens = search.correspondencias.map(({ item, encontradoEm }) => {
+    const { estoqueMinimo: _estoqueMinimo, ...warehouseItem } = item;
+    return { ...warehouseItem, encontradoEm };
+  });
   const totalItems = exportItems.length;
   const mensagemSemResultado = itens.length
     ? null
-    : totalItems
+    : search.termosUsados.length === 0
+      ? 'Digite o nome da peça ou da máquina.'
+      : totalItems
       ? `A planilha tem ${totalItems} itens, nenhum com todas as palavras digitadas.`
       : 'A aba Exportacao não tem itens a partir da linha 4.';
 
   return {
     itens,
-    avisos: [...warnings],
+    avisos: [...warnings, ...search.avisos],
     totalItens: totalItems,
+    totalEncontrados: search.totalEncontrados,
+    termosUsados: search.termosUsados,
+    termosNaoEncontrados: search.termosNaoEncontrados,
+    sugestoes: search.sugestoes,
     mensagemSemResultado
   };
 }

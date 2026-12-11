@@ -163,6 +163,7 @@ export type WarehouseSearchItem = {
   colunas: { nome: string; valor: string }[];
   quantidadeInvalidaLinha: number | null;
   linhasAjustesInvalidas: number[];
+  encontradoEm?: string[];
 };
 
 export type MovableWarehouseItem = Omit<WarehouseSearchItem,
@@ -179,22 +180,29 @@ export type WarehouseSearchResult = {
   avisos: string[];
   itens: WarehouseSearchItem[];
   totalItens: number;
+  totalEncontrados: number;
+  termosUsados: string[];
+  termosNaoEncontrados: string[];
+  sugestoes: string[];
+  offset: number;
+  limite: number;
   mensagemSemResultado: string | null;
 };
 
-export async function searchAlmoxarifado(search: string, signal: AbortSignal): Promise<WarehouseSearchResult> {
+export async function searchAlmoxarifado(search: string, signal: AbortSignal, offset = 0): Promise<WarehouseSearchResult> {
   const { auth } = getFirebaseServices();
   const currentUser = auth.currentUser;
   if (!currentUser) throw new Error('Entre no sistema novamente para consultar o almoxarifado.');
 
   let idToken = await currentUser.getIdToken();
-  let response = await fetch(`/api/almox/buscar?q=${encodeURIComponent(search)}`, {
+  const path = `/api/almox/buscar?q=${encodeURIComponent(search)}&offset=${offset}`;
+  let response = await fetch(path, {
     headers: { Authorization: `Bearer ${idToken}` },
     signal
   });
   if (response.status === 401) {
     idToken = await currentUser.getIdToken(true);
-    response = await fetch(`/api/almox/buscar?q=${encodeURIComponent(search)}`, {
+    response = await fetch(path, {
       headers: { Authorization: `Bearer ${idToken}` },
       signal
     });
