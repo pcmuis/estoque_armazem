@@ -469,7 +469,12 @@
               <div>
                 <span class="eyebrow">LINHA {record.line} · {record.pieceCode || 'SEM CÓDIGO'}</span>
                 <h4>{record.pieceName || 'Peça não informada'}</h4>
-                <p>{record.machineNew || record.machineOld || 'Máquina não informada'}{record.usedAt ? ` · ${record.usedAt}` : ''}</p>
+                <p>
+                  {#if record.machineNew}Atual: {record.machineNew}{/if}
+                  {#if record.machineOld}{record.machineNew ? ' · ' : ''}Anterior: {record.machineOld}{/if}
+                  {#if record.usedAt} · {record.usedAt}{/if}
+                  {#if !record.machineNew && !record.machineOld && !record.usedAt}Máquina não informada{/if}
+                </p>
               </div>
             </article>
           {/each}

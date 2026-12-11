@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import { requireAlmoxActor } from '../_lib/almox-auth.js';
 import { normalize } from '../_lib/almox-data.js';
-import { normalizeExpandedTerms, shouldExpandQuery } from '../_lib/ai-query.js';
+import {
+  normalizeExpandedTerms,
+  shouldExpandQuery,
+  shouldReturnAllWarehouseMatches
+} from '../_lib/ai-query.js';
 import { buscarHistorico, type MaintenanceHistoryRecord } from '../_lib/history.js';
 import {
   shouldFailOverGemini,
@@ -591,12 +595,20 @@ function formatResponse(
   const lookup = candidateLookup(almoxCandidates, siteCandidates);
   const actionIntent = model.intencao === 'retirar' || model.intencao === 'entrada';
   const noSelection = actionIntent && model.itens.length === 0;
+  const listAllWarehouseMatches = shouldReturnAllWarehouseMatches(query, model.intencao);
   const selected = noSelection
     ? [...almoxCandidates.slice(0, 100).map((candidate) => ({
       fonte: 'almox' as const, id: candidate.codigo, motivo: ''
     })), ...siteCandidates.slice(0, 20).map((candidate) => ({
       fonte: 'site' as const, id: candidate.id, motivo: ''
     }))]
+    : listAllWarehouseMatches
+      ? [
+        ...almoxCandidates.map((candidate) => ({
+          fonte: 'almox' as const, id: candidate.codigo, motivo: ''
+        })),
+        ...model.itens.filter((item) => item.fonte === 'site')
+      ]
     : model.itens;
   const resultados: AiResultItem[] = [];
   for (const { fonte, id, motivo } of selected) {

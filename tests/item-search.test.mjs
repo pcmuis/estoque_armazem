@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { detectAiImageMimeType } from '../api/_lib/ai-image.ts';
 import { createWarehouseItems } from '../api/_lib/almox-data.ts';
-import { maintenanceSearchTerms } from '../api/_lib/history-query.ts';
+import {
+  maintenanceMachineTerms,
+  maintenanceSearchTerms,
+  matchesMaintenanceMachineTerms
+} from '../api/_lib/history-query.ts';
 import { createTimedCache } from '../src/lib/item-cache.ts';
 import { filterInventoryItems, getItemSearchText } from '../src/lib/item-search.ts';
 
@@ -97,6 +101,21 @@ test('extracts meaningful terms for versatile maintenance history searches', () 
     maintenanceSearchTerms('Qual foi a última caneca usada no elevador de canecas 54'),
     ['caneca', '54']
   );
+});
+
+test('keeps maintenance searches for a named machine from matching another machine number', () => {
+  const machineTerms = maintenanceMachineTerms(
+    'IND-BOMBA 26',
+    ['IND-BOMBA 26', 'CALD-BOMBA 57']
+  );
+
+  assert.deepEqual(machineTerms, ['ind', 'bomba', '26']);
+  assert.equal(matchesMaintenanceMachineTerms('CALD-BOMBA 57', '', machineTerms), false);
+  assert.equal(matchesMaintenanceMachineTerms('CALD-BOMBA 57', 'IND-BOMBA 26', machineTerms), true);
+
+  const partialMachineTerms = maintenanceMachineTerms('IND-BOMBA 26', ['CALD-BOMBA 57']);
+  assert.deepEqual(partialMachineTerms, ['bomba', '26']);
+  assert.equal(matchesMaintenanceMachineTerms('CALD-BOMBA 57', '', partialMachineTerms), false);
 });
 
 test('does not cap locally filtered results at 300 items', () => {

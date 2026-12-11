@@ -1,6 +1,10 @@
 import { normalize } from './almox-data.js';
 import { readGoogleSheetTab } from './google.js';
-import { maintenanceSearchTerms } from './history-query.js';
+import {
+  maintenanceMachineTerms,
+  maintenanceSearchTerms,
+  matchesMaintenanceMachineTerms
+} from './history-query.js';
 
 export type MaintenanceHistoryRecord = {
   id: string;
@@ -108,10 +112,20 @@ export async function buscarHistorico(query: string): Promise<{
     }
   }
 
-  records.sort((left, right) =>
+  const machineTerms = maintenanceMachineTerms(
+    query,
+    records.flatMap((record) => [record.machineNew, record.machineOld])
+  );
+  const matchingRecords = machineTerms.length >= 2
+    ? records.filter((record) =>
+        matchesMaintenanceMachineTerms(record.machineNew, record.machineOld, machineTerms)
+      )
+    : records;
+
+  matchingRecords.sort((left, right) =>
     right.usedAtValue - left.usedAtValue ||
     right.score - left.score ||
     left.line - right.line
   );
-  return { records: records.slice(0, 100), totalFound: records.length, warnings: [] };
+  return { records: matchingRecords.slice(0, 100), totalFound: matchingRecords.length, warnings: [] };
 }
