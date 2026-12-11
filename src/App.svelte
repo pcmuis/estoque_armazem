@@ -11,9 +11,9 @@
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
     completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText,
-    diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
+    diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, searchMaintenanceHistory, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
-  import { AlmoxApiError, type AiCadastroChatMessage, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
+  import { AlmoxApiError, type AiCadastroChatMessage, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MaintenanceHistoryResult, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
   import { filterInventoryItems } from './lib/item-search';
 
@@ -54,6 +54,12 @@
   let successMessage = $state('');
   let search = $state('');
   let liveChatOpen = $state(false);
+  let liveChatScope = $state<'stock' | 'history'>('stock');
+  let maintenanceHistoryOpen = $state(false);
+  let maintenanceHistorySearch = $state('');
+  let maintenanceHistoryLoading = $state(false);
+  let maintenanceHistoryResult = $state<MaintenanceHistoryResult | null>(null);
+  let maintenanceHistoryAbortController: AbortController | null = null;
   let warehouseSearch = $state<WarehouseSearchResult | null>(null);
   let warehouseLoading = $state(false);
   let warehouseError = $state('');
@@ -552,6 +558,7 @@
         disableWarehouseAi(result.fallbackReason);
         return;
       }
+
       if (result.mode !== 'ai') return;
       const isAction = result.intencao === 'retirar' || result.intencao === 'entrada';
       const siteResults = result.resultados?.filter((item) => item.fonte === 'site') ?? [];
@@ -616,6 +623,37 @@
         warehouseAiAbortController = null;
       }
     }
+  }
+
+  async function requestMaintenanceHistory(term = maintenanceHistorySearch.trim()) {
+    if (!term || term.length > 200) return;
+    maintenanceHistoryAbortController?.abort();
+    const controller = new AbortController();
+    maintenanceHistoryAbortController = controller;
+    maintenanceHistoryLoading = true;
+    try {
+      const result = await searchMaintenanceHistory(term, controller.signal);
+      if (!controller.signal.aborted) maintenanceHistoryResult = result;
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        maintenanceHistoryResult = {
+          mode: 'fallback',
+          fallbackReason: 'provider_error',
+          message: error instanceof Error ? error.message : 'Não foi possível consultar o histórico.'
+        };
+      }
+    } finally {
+      if (maintenanceHistoryAbortController === controller) {
+        maintenanceHistoryLoading = false;
+        maintenanceHistoryAbortController = null;
+      }
+    }
+  }
+
+  function handleMaintenanceHistoryEnter(event: KeyboardEvent) {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void requestMaintenanceHistory();
   }
 
   function handleWarehouseAiEnter(event: KeyboardEvent) {
@@ -1589,7 +1627,7 @@
       {:else if page === 'items'}
         <section class="content-section records-page">
           <div class="section-heading"><div><p class="eyebrow">CATÁLOGO</p><h2>Materiais cadastrados</h2></div><div class="catalog-actions"><button class="quiet-button" onclick={reindexSearch} disabled={aiReindexBusy}>{aiReindexBusy ? `Reindexando ${aiReindexProgress.completed}/${aiReindexProgress.total}` : 'Reindexar busca'}</button><button class="primary-action" onclick={openNewItem}><Plus size={18} /> Novo item</button></div></div>
-          <div class="toolbar"><div class="search-box"><Search size={19} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Buscar por nome, código ou informação" /></div><button class="live-chat-open admin-live-chat-open" type="button" onclick={() => liveChatOpen = true}><Mic size={18} /> Conversar</button><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Estante ou prateleira" /></label></div>
+          <div class="toolbar"><div class="search-box"><Search size={19} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Buscar por nome, código ou informação" /></div><button class="live-chat-open admin-live-chat-open" type="button" onclick={() => { liveChatScope = 'stock'; liveChatOpen = true; }}><Mic size={18} /> Conversar</button><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Estante ou prateleira" /></label></div>
           {@render WarehouseSearchResults()}
           {#if !search.trim() || warehouseAiSearch?.mode === 'fallback'}
             <div class="table-scroll"><table><thead><tr><th>ITEM</th><th>CÓDIGO</th><th>LOCALIZAÇÃO</th><th>QUANTIDADE</th><th>SITUAÇÃO</th><th></th></tr></thead><tbody>
@@ -1625,6 +1663,7 @@
       <div class="stock-brand"><div class="brand-mark"><Warehouse size={21} /></div><div><p class="eyebrow">ARMAZÉM · ESTOQUE</p><strong>{selectedItem ? 'Detalhes do item' : 'Consulta de materiais'}</strong></div></div>
       <div class="stock-header-actions">
         <button type="button" class="primary-action" onclick={openNewItem}><Plus size={18} /> Cadastrar peça</button>
+        <button type="button" class="maintenance-history-button" onclick={() => { maintenanceHistoryOpen = true; maintenanceHistorySearch = ''; maintenanceHistoryResult = null; }}><ClipboardList size={18} /> Histórico</button>
         <div class="employee-chip"><span>{employee?.name ?? 'Funcionário'} · {employee?.matricula}</span><button title="Sair ou trocar funcionário" aria-label="Sair ou trocar funcionário" onclick={logout}><LogOut size={18} /></button></div>
       </div>
     </header>
@@ -1656,35 +1695,83 @@
           </div>
         </div>
       </section>
+    {:else if maintenanceHistoryOpen}
+      <section class="maintenance-history-page">
+        <div class="maintenance-history-heading">
+          <button class="back-button" type="button" onclick={() => { maintenanceHistoryOpen = false; maintenanceHistoryAbortController?.abort(); maintenanceHistoryLoading = false; }}><ArrowLeft size={18} /> Voltar ao estoque</button>
+          <div><p class="eyebrow">PEÇAS USADAS EM MÁQUINAS</p><h1>Histórico de manutenção</h1></div>
+        </div>
+        <div class="maintenance-history-search">
+          <div class="search-box main-search">
+            <Search size={21} />
+            <input bind:value={maintenanceHistorySearch} onkeydown={handleMaintenanceHistoryEnter} placeholder="Ex.: última caneca usada no elevador de canecas 54" aria-label="Pesquisar histórico de manutenção" />
+          </div>
+          <button type="button" class="primary-action maintenance-history-submit" onclick={() => void requestMaintenanceHistory()} disabled={maintenanceHistoryLoading || !maintenanceHistorySearch.trim()}>
+            {maintenanceHistoryLoading ? 'Pesquisando...' : 'Pesquisar'}
+          </button>
+          <button type="button" class="live-chat-open maintenance-history-live" onclick={() => { liveChatScope = 'history'; liveChatOpen = true; }}><Mic size={18} /> Conversar</button>
+        </div>
+
+        {#if maintenanceHistoryLoading}<p class="warehouse-loading">Consultando o histórico...</p>{/if}
+        {#if maintenanceHistoryResult?.mode === 'fallback'}
+          <p class="warehouse-warning" role="status">{maintenanceHistoryResult.message ?? 'Não foi possível consultar o histórico agora.'}</p>
+        {:else if maintenanceHistoryResult?.mode === 'ai'}
+          {#if maintenanceHistoryResult.resposta}<div class="warehouse-ai-answer"><p>{maintenanceHistoryResult.resposta}</p></div>{/if}
+          {#each maintenanceHistoryResult.avisos ?? [] as warning}<p class="warehouse-warning">{warning}</p>{/each}
+          {#if maintenanceHistoryResult.registros?.length}
+            <div class="maintenance-history-results">
+              {#each maintenanceHistoryResult.registros as record (record.id)}
+                <article class="maintenance-history-card">
+                  <div>
+                    <span class="eyebrow">Linha {record.line}</span>
+                    <h2>{record.pieceName || 'Peça não informada'}</h2>
+                    <p>{record.pieceCode || 'Código não informado'}</p>
+                  </div>
+                  <dl>
+                    <div><dt>Máquina atual</dt><dd>{record.machineNew || 'Não informada'}</dd></div>
+                    <div><dt>Máquina antiga</dt><dd>{record.machineOld || 'Não informada'}</dd></div>
+                    <div><dt>Data de utilização</dt><dd>{record.usedAt || 'Não informada'}</dd></div>
+                    <div class="wide"><dt>Descrição da O.S.</dt><dd>{record.workOrder || 'Não informada'}</dd></div>
+                  </dl>
+                </article>
+              {/each}
+            </div>
+          {:else}
+            <div class="empty-stock"><ClipboardList size={27} /><p>Nenhum registro encontrado no histórico.</p><span>Tente informar máquina, código da peça, nome da peça ou número da O.S.</span></div>
+          {/if}
+        {/if}
+      </section>
     {:else}
       <section class="inventory-page">
         <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div><p>{search.trim() && !warehouseAiSearch ? 'Buscando...' : `${warehouseAiVisibleResultCount()} ${warehouseAiVisibleResultCount() === 1 ? 'resultado' : 'resultados'}`}</p></div>
         <div class="inventory-search-row">
           <div class="search-box main-search"><Search size={21} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Nome, código ou informação adicional" aria-label="Buscar materiais" /><kbd>↵</kbd></div>
-          <button class="live-chat-open" type="button" onclick={() => liveChatOpen = true}><Mic size={18} /> Conversar</button>
+          <button class="live-chat-open" type="button" onclick={() => { liveChatScope = 'stock'; liveChatOpen = true; }}><Mic size={18} /> Conversar</button>
         </div>
         <div class="quick-filter-row"><label class="location-filter"><Settings2 size={17} /><input bind:value={locationFilter} placeholder="Filtrar por estante ou prateleira" /></label><span><span class="dot normal-dot"></span>Disponível <span class="dot low-dot"></span>Baixo <span class="dot empty-dot"></span>Zerado</span></div>
-        {#if search.trim() && warehouseAiSearch?.mode === 'fallback'}<div class="inventory-section-heading"><h2>A5</h2></div>{/if}
-        {#if !search.trim() || warehouseAiSearch?.mode === 'fallback'}
-          {#if items.length}
-            <div class="inventory-grid">{#each items.slice(0, itemDisplayLimit).filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
-              <div class="inventory-card-row" class:has-item-actions={userRole === 'employee'}>
-                <button type="button" class="inventory-card" onclick={() => openItemDetails(item)}>
-                  <div class="card-image">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
-                  <div class="card-body"><div class="card-heading"><span class="eyebrow">{item.code}</span><span class="status-mark" class:mark-empty={stockStatus(item) === 'empty'} class:mark-low={stockStatus(item) === 'low'}></span></div><h2>{item.name}</h2><p class="card-location">{locationLabel(item)}</p><div class="card-footer"><strong class:danger-text={item.quantity === 0}>{#if item.quantity === 0}SEM ESTOQUE{:else}{item.quantity} <span>{item.unit}</span>{/if}</strong></div></div>
-                </button>
-                {#if userRole === 'employee'}
-                  <div class="inventory-card-actions">
-                    {#if employee?.canAdd}                  <button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { openItemDetails(item); movementType = 'entry'; }}><PackagePlus size={19} /></button>{/if}
-                    <button type="button" class="icon-action inventory-card-text-action" aria-label={`Editar ${item.name}`} title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={16} /><span>Editar</span></button>
-                    <button type="button" class="icon-action inventory-card-text-action inventory-delete-action" aria-label={`Excluir ${item.name}`} title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={16} /><span>Excluir</span></button>
-                  </div>
-              {/if}
-              </div>
-            {/each}</div>
-          {:else}<div class="empty-stock"><Boxes size={27} /><p>Nenhum material encontrado.</p><span>Confira o código ou tente outro termo.</span></div>{/if}
-        {/if}
         {@render WarehouseSearchResults()}
+        {#if search.trim()}<div class="inventory-section-heading"><h2>A5</h2></div>{/if}
+        {#if items.length}
+          <div class="inventory-grid">{#each items.slice(0, itemDisplayLimit).filter((item) => !locationFilter || `${item.rackNumber} ${item.shelfNumber}`.toLowerCase().includes(locationFilter.toLowerCase())) as item (item.id)}
+            <div class="inventory-card-row" class:has-item-actions={userRole === 'employee'}>
+              <button type="button" class="inventory-card" onclick={() => openItemDetails(item)}>
+                <div class="card-image">{#if itemImages(item).length}<img src={itemImages(item)[0]} alt="" loading="lazy" />{:else}<div class="card-placeholder"><Boxes size={25} /></div>{/if}</div>
+                <div class="card-body"><div class="card-heading"><span class="eyebrow">{item.code}</span><span class="status-mark" class:mark-empty={stockStatus(item) === 'empty'} class:mark-low={stockStatus(item) === 'low'}></span></div><h2>{item.name}</h2><p class="card-location">{locationLabel(item)}</p><div class="card-footer"><strong class:danger-text={item.quantity === 0}>{#if item.quantity === 0}SEM ESTOQUE{:else}{item.quantity} <span>{item.unit}</span>{/if}</strong></div></div>
+              </button>
+              {#if userRole === 'employee'}
+                <div class="inventory-card-actions">
+                  {#if employee?.canAdd}<button type="button" class="icon-action inventory-add-action" aria-label={`Adicionar ${item.name} ao estoque`} title="Adicionar ao estoque" onclick={() => { openItemDetails(item); movementType = 'entry'; }}><PackagePlus size={19} /></button>{/if}
+                  <button type="button" class="icon-action inventory-card-text-action" aria-label={`Editar ${item.name}`} title="Editar item" onclick={() => openEditItem(item)}><Settings2 size={16} /><span>Editar</span></button>
+                  <button type="button" class="icon-action inventory-card-text-action inventory-delete-action" aria-label={`Excluir ${item.name}`} title="Excluir item" onclick={() => removeItem(item)} disabled={busy}><Trash2 size={16} /><span>Excluir</span></button>
+                </div>
+              {/if}
+            </div>
+          {/each}</div>
+        {:else if search.trim() && !warehouseAiLoading}
+          <div class="empty-stock"><Boxes size={27} /><p>Nenhum material encontrado no A5.</p><span>Confira o código ou tente outro termo.</span></div>
+        {:else if !search.trim()}
+          <div class="empty-stock"><Boxes size={27} /><p>Nenhum material encontrado.</p><span>Confira o código ou tente outro termo.</span></div>
+        {/if}
         {#if hasMoreItems && (!search.trim() || warehouseAiSearch?.mode === 'fallback')}<button class="load-more" onclick={loadMoreItems} disabled={loadingMore}>{loadingMore ? 'CARREGANDO...' : 'MOSTRAR MAIS'} <ChevronDown size={18} /></button>{/if}
       </section>
     {/if}
@@ -1708,7 +1795,7 @@
 {/if}
 
 {#if user && userRole && liveChatOpen}
-  <GeminiLiveChat onclose={() => liveChatOpen = false} />
+  <GeminiLiveChat scope={liveChatScope} onclose={() => liveChatOpen = false} />
 {/if}
 
 {#if imageZoom && selectedItem}

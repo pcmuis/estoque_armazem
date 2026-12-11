@@ -2,11 +2,11 @@
   import { onMount } from 'svelte';
   import { Mic, MicOff, X } from '@lucide/svelte';
   import {
-    createGeminiLiveSession, searchInventoryWithGeminiLive,
-    type GeminiLiveSession, type GeminiLiveStockResult
+    createGeminiLiveSession, searchInventoryWithGeminiLive, searchHistoryWithGeminiLive,
+    type GeminiLiveSession, type GeminiLiveStockResult, type MaintenanceHistoryRecord
   } from './api';
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { onclose, scope = 'stock' }: { onclose: () => void; scope?: 'stock' | 'history' } = $props();
   let starting = $state(false);
   let connected = $state(false);
   let status = $state('Inicie a conversa para permitir o acesso ao microfone.');
@@ -15,6 +15,7 @@
   let draftAssistant = $state('');
   let transcript = $state<{ role: 'user' | 'assistant'; text: string }[]>([]);
   let results = $state<GeminiLiveStockResult[]>([]);
+  let historyResults = $state<MaintenanceHistoryRecord[]>([]);
   let totalFound = $state(0);
 
   let socket: WebSocket | null = null;
@@ -145,6 +146,13 @@
     return result;
   }
 
+  async function searchHistory(query: string) {
+    const result = await searchHistoryWithGeminiLive(query);
+    historyResults = result.registros;
+    totalFound = result.totalEncontrados;
+    return result;
+  }
+
   async function respondToToolCalls(value: unknown) {
     const toolCall = value && typeof value === 'object'
       ? (value as { functionCalls?: unknown }).functionCalls
@@ -156,7 +164,8 @@
       if (!entry || typeof entry !== 'object') continue;
       const call = entry as { id?: unknown; name?: unknown; args?: unknown };
       if (typeof call.id !== 'string' || typeof call.name !== 'string') continue;
-      if (call.name !== 'buscar_estoque') {
+      const expectedTool = scope === 'history' ? 'buscar_historico' : 'buscar_estoque';
+      if (call.name !== expectedTool) {
         functionResponses.push({
           id: call.id,
           name: call.name,
@@ -178,7 +187,9 @@
       }
 
       try {
-        const searchResult = await searchStock(args.query.trim());
+        const searchResult = scope === 'history'
+          ? await searchHistory(args.query.trim())
+          : await searchStock(args.query.trim());
         functionResponses.push({
           id: call.id,
           name: call.name,
@@ -384,7 +395,7 @@
       audioContext = new AudioContext();
       await audioContext.resume();
       status = 'Conectando ao Gemini Live...';
-      let session = await createGeminiLiveSession(controller.signal);
+      let session = await createGeminiLiveSession(controller.signal, false, scope);
       if (controller.signal.aborted) return;
       try {
         await connectLiveSession(session, controller.signal);
@@ -392,7 +403,7 @@
         if (controller.signal.aborted || session.fallback) throw error;
         errorMessage = '';
         status = 'Gemini 4 Live indisponível. Tentando Gemini 3.8 Live...';
-        session = await createGeminiLiveSession(controller.signal, true);
+        session = await createGeminiLiveSession(controller.signal, true, scope);
         await connectLiveSession(session, controller.signal);
       }
     } catch (error) {
@@ -419,13 +430,15 @@
   <dialog bind:this={dialogElement} class="live-chat-dialog" aria-labelledby="live-chat-title" oncancel={handleCancel}>
     <header class="live-chat-header">
       <div>
-        <p class="eyebrow">CONSULTA POR VOZ · ESTOQUE</p>
+        <p class="eyebrow">{scope === 'history' ? 'CONSULTA POR VOZ · HISTÓRICO' : 'CONSULTA POR VOZ · ESTOQUE'}</p>
         <h2 id="live-chat-title">Converse com o Gemini</h2>
       </div>
       <button class="icon-action" type="button" aria-label="Fechar conversa" onclick={closeChat}><X size={20} /></button>
     </header>
     <div class="live-chat-content">
-      <p class="live-chat-scope">O Gemini Live consulta somente peças do estoque do site e do almoxarifado. Não registra entradas ou retiradas.</p>
+      <p class="live-chat-scope">{scope === 'history'
+        ? 'O Gemini Live consulta somente o histórico de peças usadas em máquinas. Não altera registros ou estoque.'
+        : 'O Gemini Live consulta somente peças do estoque do site e do almoxarifado. Não registra entradas ou retiradas.'}</p>
       <div class="live-chat-transcript" aria-live="polite">
         {#if transcript.length}
           {#each transcript as message}
@@ -435,7 +448,9 @@
         {#if draftUser}<p class="live-chat-user"><strong>Você</strong>{draftUser}</p>{/if}
         {#if draftAssistant}<p><strong>Gemini</strong>{draftAssistant}</p>{/if}
         {#if !transcript.length && !draftUser && !draftAssistant}
-          <p class="live-chat-empty">Exemplo: “Tem parafuso M8 inox? Onde encontro?”</p>
+          <p class="live-chat-empty">{scope === 'history'
+            ? 'Exemplo: “Qual foi a última caneca usada no elevador 54?”'
+            : 'Exemplo: “Tem parafuso M8 inox? Onde encontro?”'}</p>
         {/if}
       </div>
       <div class="live-chat-status" role="status">
@@ -443,7 +458,23 @@
         <span>{status}</span>
       </div>
       {#if errorMessage}<p class="live-chat-error" role="alert">{errorMessage}</p>{/if}
-      {#if results.length}
+      {#if scope === 'history' && historyResults.length}
+        <section class="live-chat-results" aria-label="Registros do histórico encontrados">
+          <div class="inventory-section-heading">
+            <h3>Histórico encontrado</h3>
+            <span>{totalFound} {totalFound === 1 ? 'resultado' : 'resultados'}</span>
+          </div>
+          {#each historyResults as record (record.id)}
+            <article class="live-chat-item">
+              <div>
+                <span class="eyebrow">LINHA {record.line} · {record.pieceCode || 'SEM CÓDIGO'}</span>
+                <h4>{record.pieceName || 'Peça não informada'}</h4>
+                <p>{record.machineNew || record.machineOld || 'Máquina não informada'}{record.usedAt ? ` · ${record.usedAt}` : ''}</p>
+              </div>
+            </article>
+          {/each}
+        </section>
+      {:else if scope === 'stock' && results.length}
         <section class="live-chat-results" aria-label="Peças encontradas">
           <div class="inventory-section-heading">
             <h3>Peças encontradas</h3>

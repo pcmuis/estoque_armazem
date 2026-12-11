@@ -456,6 +456,54 @@ export async function searchAlmoxarifadoWithAi(query: string, signal: AbortSigna
   return body;
 }
 
+export type MaintenanceHistoryRecord = {
+  id: string;
+  line: number;
+  machineNew: string;
+  machineOld: string;
+  machine: string;
+  pieceCode: string;
+  pieceName: string;
+  usedAt: string;
+  usedAtValue: number;
+  workOrder: string;
+  text: string;
+  score: number;
+};
+
+export type MaintenanceHistoryResult = {
+  mode: 'ai' | 'fallback';
+  resposta?: string;
+  registros?: MaintenanceHistoryRecord[];
+  totalEncontrados?: number;
+  avisos?: string[];
+  fallbackReason?: 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | 'provider_busy' | 'disabled';
+  message?: string;
+};
+
+export async function searchMaintenanceHistory(query: string, signal: AbortSignal): Promise<MaintenanceHistoryResult> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar o histórico.');
+
+  let idToken = await currentUser.getIdToken();
+  const request = () => fetch('/api/ai/buscar', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'history-search', query }),
+    signal
+  });
+  let response = await request();
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await request();
+  }
+
+  const body = await response.json() as MaintenanceHistoryResult & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível consultar o histórico.');
+  return body;
+}
+
 export type GeminiLiveStockResult = {
   fonte: 'almox' | 'site';
   id: string;
@@ -475,7 +523,11 @@ export type GeminiLiveSession = {
   fallback?: boolean;
 };
 
-export async function createGeminiLiveSession(signal?: AbortSignal, forceReserve = false): Promise<GeminiLiveSession> {
+export async function createGeminiLiveSession(
+  signal?: AbortSignal,
+  forceReserve = false,
+  scope: 'stock' | 'history' = 'stock'
+): Promise<GeminiLiveSession> {
   const { auth } = getFirebaseServices();
   const currentUser = auth.currentUser;
   if (!currentUser) throw new Error('Entre no sistema novamente para iniciar a conversa.');
@@ -484,7 +536,10 @@ export async function createGeminiLiveSession(signal?: AbortSignal, forceReserve
   const request = () => fetch('/api/ai/buscar', {
     method: 'POST',
     headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'live-token', forceReserve }),
+    body: JSON.stringify({
+      action: scope === 'history' ? 'live-history-token' : 'live-token',
+      forceReserve
+    }),
     signal
   });
   let response = await request();
@@ -527,6 +582,38 @@ export async function searchInventoryWithGeminiLive(
     throw new Error('A resposta da busca por voz está incompleta.');
   }
   return { resultados: body.resultados, totalEncontrados: body.totalEncontrados };
+}
+
+export async function searchHistoryWithGeminiLive(
+  query: string,
+  signal?: AbortSignal
+): Promise<{ registros: MaintenanceHistoryRecord[]; totalEncontrados: number }> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para consultar o histórico.');
+
+  let idToken = await currentUser.getIdToken();
+  const request = () => fetch('/api/ai/buscar', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'live-history-search', query }),
+    signal
+  });
+  let response = await request();
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await request();
+  }
+  const body = await response.json() as {
+    registros?: MaintenanceHistoryRecord[];
+    totalEncontrados?: number;
+    error?: string;
+  };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível consultar o histórico por voz.');
+  if (!Array.isArray(body.registros) || typeof body.totalEncontrados !== 'number') {
+    throw new Error('A resposta do histórico por voz está incompleta.');
+  }
+  return { registros: body.registros, totalEncontrados: body.totalEncontrados };
 }
 
 export type AlmoxMovementInput = {

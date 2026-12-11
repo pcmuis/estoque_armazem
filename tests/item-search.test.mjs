@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { detectAiImageMimeType } from '../api/_lib/ai-image.ts';
+import { createWarehouseItems } from '../api/_lib/almox-data.ts';
+import { maintenanceSearchTerms } from '../api/_lib/history-query.ts';
 import { createTimedCache } from '../src/lib/item-cache.ts';
 import { filterInventoryItems, getItemSearchText } from '../src/lib/item-search.ts';
 
@@ -59,6 +61,42 @@ test('searches custom-field labels and values', () => {
   ], 'fabricante weg');
 
   assert.deepEqual(results.map(({ id }) => id), ['weg']);
+});
+
+test('finds Redler conveyor current items from name words', () => {
+  const inventory = [
+    item({ id: 'redler-1', name: 'CORRENTE DE REDLER', code: 'ITEM-000003', rackNumber: 'E-08', shelfNumber: 'P-02' }),
+    item({ id: 'redler-2', name: 'CORRENTE DE REDLER', code: 'ITEM-000004', rackNumber: 'E-08', shelfNumber: 'P-01' })
+  ];
+
+  assert.deepEqual(filterInventoryItems(inventory, 'corrente').map(({ id }) => id), ['redler-1', 'redler-2']);
+  assert.deepEqual(filterInventoryItems(inventory, 'redler').map(({ id }) => id), ['redler-1', 'redler-2']);
+});
+
+test('does not cap warehouse matches at 40 results', () => {
+  const headers = ['Codigo', 'Nome', 'Quantidade'];
+  const rows = Array.from({ length: 52 }, (_, index) => [
+    `COR-${String(index + 1).padStart(3, '0')}`,
+    `Corrente tipo ${index + 1}`,
+    String(index + 1)
+  ]);
+  const result = createWarehouseItems(
+    [['Exportado em', '10/12/2026 10:00'], [], headers, ...rows],
+    [['Data do fato', 'Registrado em', 'Codigo', 'Tipo', 'Variacao', 'Motivo', 'Feito por', 'Chave da operacao']],
+    [['Digitado', 'Use este termo']],
+    'corrente',
+    new Date('2026-12-10T13:00:00Z')
+  );
+
+  assert.equal(result.itens.length, 52);
+  assert.equal(result.totalItens, 52);
+});
+
+test('extracts meaningful terms for versatile maintenance history searches', () => {
+  assert.deepEqual(
+    maintenanceSearchTerms('Qual foi a última caneca usada no elevador de canecas 54'),
+    ['caneca', '54']
+  );
 });
 
 test('does not cap locally filtered results at 300 items', () => {

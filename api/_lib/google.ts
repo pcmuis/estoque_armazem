@@ -91,7 +91,7 @@ export async function getGoogleAccessToken(): Promise<string> {
 }
 
 export async function readGoogleSheetTab(
-  tab: 'Exportacao' | 'Ajustes' | 'Sinonimos',
+  tab: 'Exportacao' | 'Ajustes' | 'Sinonimos' | 'Historico',
   range: string,
   options: { useCache?: boolean } = {}
 ) {

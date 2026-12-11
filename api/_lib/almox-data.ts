@@ -218,7 +218,7 @@ export function createWarehouseItems(
       };
     })
     .sort((left, right) => left.codigo.localeCompare(right.codigo, 'pt-BR', { numeric: true, sensitivity: 'base' }))
-    .slice(0, 40);
+    .slice(0, 100);
   const totalItems = exportItems.length;
   const mensagemSemResultado = itens.length
     ? null

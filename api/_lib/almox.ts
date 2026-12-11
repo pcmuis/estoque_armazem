@@ -205,7 +205,7 @@ export async function buscarCandidatas(query: string): Promise<AlmoxCandidatesRe
   else if (Date.now() - exportDate.getTime() > 24 * 60 * 60 * 1000) warnings.push('A exportação tem mais de 24 horas.');
 
   return {
-    candidatos: ordered.slice(0, 25),
+    candidatos: ordered.slice(0, 100),
     totalEncontrados: ordered.length,
     codigoExato: codeExact,
     dataExportacao: exportDate?.toISOString() ?? null,
