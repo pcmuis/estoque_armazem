@@ -1,4 +1,4 @@
-import { findMinimumStockIndex, matchWarehouseItems } from './search-match.ts';
+import { findMinimumStockIndex, matchWarehouseItems } from './search-match.js';
 
 export type SheetColumn = { nome: string; valor: string };
 export type WarehouseItem = {

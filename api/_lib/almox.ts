@@ -7,7 +7,7 @@ import {
   warehouseHeadersError,
   type SheetColumn
 } from './almox-data.js';
-import { findMinimumStockIndex, isWarehouseSearchColumn, matchWarehouseItems } from './search-match.ts';
+import { findMinimumStockIndex, isWarehouseSearchColumn, matchWarehouseItems } from './search-match.js';
 import { readGoogleSheetTab } from './google.js';
 
 export type AlmoxCandidate = {
