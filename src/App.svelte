@@ -2190,12 +2190,6 @@
 {#snippet WarehouseSearchResults()}
   {#if search.trim()}
     <section class="warehouse-search-section" aria-live="polite">
-      <div class="inventory-section-heading">
-        <h2>{warehouseAiSearch?.mode === 'ai' ? 'Busca nos estoques' : 'Almoxarifado'}{#if warehouseAiSearch?.mode !== 'ai' && (warehouseSearch?.dataExportacao ?? warehouseAiSearch?.dataExportacao)} · exportação de {formatWarehouseDate((warehouseSearch?.dataExportacao ?? warehouseAiSearch?.dataExportacao)!)}{/if}</h2>
-        {#if warehouseAiSearch}
-          <span class="ai-mode-badge">{warehouseAiSearch.mode === 'ai' ? 'IA' : 'Busca simples'}</span>
-        {/if}
-      </div>
       {#if warehouseAiLoading}<p class="warehouse-loading">Consultando IA...</p>{/if}
       {#if !warehouseAiLoading && !warehouseAiSearch}<p class="warehouse-loading" role="status">Preparando busca com Gemini...</p>{/if}
       {#if warehouseAiSearch?.mode === 'fallback'}
@@ -2215,7 +2209,7 @@
       {/if}
       {#if warehouseSearch}
         <div class="inventory-section-heading">
-          <h2>Almoxarifado</h2>
+          <h2>Almoxarifado{#if warehouseSearch.dataExportacao} · exportação de {formatWarehouseDate(warehouseSearch.dataExportacao)}{/if}</h2>
           <span>{warehouseSearch.totalEncontrados} {warehouseSearch.totalEncontrados === 1 ? 'item encontrado' : 'itens encontrados'}</span>
         </div>
         {#if warehouseSearch.termosUsados.length}
@@ -2230,7 +2224,7 @@
           <p class="warehouse-search-suggestions">Você quis dizer: {warehouseSearch.sugestoes.join(', ')}?</p>
         {/if}
       {/if}
-      {#if warehouseAiSearch?.mode === 'ai'}
+      {#if warehouseAiSearch?.mode === 'ai' && (warehouseAiSearch.intencao === 'retirar' || warehouseAiSearch.intencao === 'entrada')}
         {@const aiResults = warehouseAiSearch.resultados ?? []}
         {@const warehouseResults = aiResults.filter((item) => item.fonte === 'almox')}
         {@const siteResults = aiResults.filter((item) => item.fonte === 'site')}

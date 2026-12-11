@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   buildLiveStockResults,
@@ -30,6 +31,14 @@ test('the history Live setup uses the deterministic history search and sheet syn
   assert.deepEqual(declarations.map(({ name }) => name), ['buscar_historico']);
   assert.match(geminiHistoryLiveSetup.systemInstruction.parts[0].text, /sinônimos e abreviações da planilha/i);
   assert.match(geminiHistoryLiveSetup.systemInstruction.parts[0].text, /somente os registros retornados/i);
+});
+
+test('normal warehouse consultations do not render duplicate AI stock sections', () => {
+  const app = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(app, /<h2>Resultados completos do almoxarifado<\/h2>/);
+  assert.doesNotMatch(app, /Os resultados completos do almoxarifado aparecem abaixo/);
+  assert.match(app, /\{#if warehouseAiSearch\?\.mode === 'ai' && \(warehouseAiSearch\.intencao === 'retirar' \|\| warehouseAiSearch\.intencao === 'entrada'\)\}/);
 });
 
 test('selects Gemini text and Live reserves only after provider failures', () => {
