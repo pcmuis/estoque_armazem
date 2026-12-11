@@ -144,7 +144,7 @@ export async function verifyServiceAccountFirestore(projectId: string, uid: stri
 
 export async function reserveGeminiTestCooldown(projectId: string, uid: string) {
   const accessToken = await getGoogleAccessToken();
-  const documentPath = `aiStatus/testCooldowns/${uid}`;
+  const documentPath = `aiTestCooldowns/${uid}`;
   const encodedPath = documentPath.split('/').map(encodeURIComponent).join('/');
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${encodedPath}`;
   const readResponse = await fetch(url, {
