@@ -11,7 +11,7 @@
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
     completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText,
-    diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, searchMaintenanceHistory, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
+    buscarHistoricoPeca, diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, resumirHistoricoPeca, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
   import { AlmoxApiError, type AiCadastroChatMessage, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MaintenanceHistoryResult, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
@@ -59,7 +59,15 @@
   let maintenanceHistorySearch = $state('');
   let maintenanceHistoryLoading = $state(false);
   let maintenanceHistoryResult = $state<MaintenanceHistoryResult | null>(null);
+  let maintenanceHistoryError = $state('');
+  let maintenanceHistoryVisibleLimit = $state(20);
+  let maintenanceHistorySummary = $state('');
+  let maintenanceHistorySummaryError = $state('');
+  let maintenanceHistorySummaryLoading = $state(false);
+  let maintenanceHistoryAiEnabled = $state(false);
   let maintenanceHistoryAbortController: AbortController | null = null;
+  let maintenanceHistorySummaryAbortController: AbortController | null = null;
+  let maintenanceHistoryDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let warehouseSearch = $state<WarehouseSearchResult | null>(null);
   let warehouseLoading = $state(false);
   let warehouseLoadingMore = $state(false);
@@ -659,27 +667,109 @@
     }
   }
 
+  async function checkMaintenanceHistoryAiAvailability() {
+    try {
+      const status = await getGeminiStatus();
+      maintenanceHistoryAiEnabled = status.estado === 'ativo' || status.estado === 'atencao';
+    } catch (error) {
+      console.warn('Could not check AI availability for history summaries:', error);
+      maintenanceHistoryAiEnabled = false;
+    }
+  }
+
+  function openMaintenanceHistory() {
+    maintenanceHistoryOpen = true;
+    maintenanceHistorySearch = '';
+    maintenanceHistoryResult = null;
+    maintenanceHistoryError = '';
+    maintenanceHistoryVisibleLimit = 20;
+    maintenanceHistorySummary = '';
+    maintenanceHistorySummaryError = '';
+    maintenanceHistoryAiEnabled = false;
+    void checkMaintenanceHistoryAiAvailability();
+  }
+
+  function scheduleMaintenanceHistorySearch() {
+    if (maintenanceHistoryDebounceTimer) clearTimeout(maintenanceHistoryDebounceTimer);
+    maintenanceHistoryDebounceTimer = null;
+    maintenanceHistoryAbortController?.abort();
+    maintenanceHistorySummaryAbortController?.abort();
+    maintenanceHistoryLoading = false;
+    maintenanceHistorySummaryLoading = false;
+    maintenanceHistoryResult = null;
+    maintenanceHistoryError = '';
+    maintenanceHistorySummary = '';
+    maintenanceHistorySummaryError = '';
+    maintenanceHistoryVisibleLimit = 20;
+
+    const term = maintenanceHistorySearch.trim();
+    if (!term) return;
+    maintenanceHistoryDebounceTimer = setTimeout(() => {
+      maintenanceHistoryDebounceTimer = null;
+      void requestMaintenanceHistory(term);
+    }, 300);
+  }
+
   async function requestMaintenanceHistory(term = maintenanceHistorySearch.trim()) {
-    if (!term || term.length > 200) return;
+    if (maintenanceHistoryDebounceTimer) clearTimeout(maintenanceHistoryDebounceTimer);
+    maintenanceHistoryDebounceTimer = null;
+    if (term.length > 200) return;
     maintenanceHistoryAbortController?.abort();
     const controller = new AbortController();
     maintenanceHistoryAbortController = controller;
     maintenanceHistoryLoading = true;
+    maintenanceHistoryError = '';
     try {
-      const result = await searchMaintenanceHistory(term, controller.signal);
-      if (!controller.signal.aborted) maintenanceHistoryResult = result;
+      const result = await buscarHistoricoPeca(term, controller.signal);
+      if (!controller.signal.aborted) {
+        maintenanceHistoryResult = result;
+        maintenanceHistoryVisibleLimit = 20;
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
-        maintenanceHistoryResult = {
-          mode: 'fallback',
-          fallbackReason: 'provider_error',
-          message: error instanceof Error ? error.message : 'Não foi possível consultar o histórico.'
-        };
+        maintenanceHistoryError = error instanceof Error
+          ? error.message
+          : 'Não foi possível consultar o histórico.';
       }
     } finally {
       if (maintenanceHistoryAbortController === controller) {
         maintenanceHistoryLoading = false;
         maintenanceHistoryAbortController = null;
+      }
+    }
+  }
+
+  async function summarizeMaintenanceHistory() {
+    const result = maintenanceHistoryResult;
+    if (!result?.registros.length || !maintenanceHistoryAiEnabled) return;
+    maintenanceHistorySummaryAbortController?.abort();
+    const controller = new AbortController();
+    maintenanceHistorySummaryAbortController = controller;
+    maintenanceHistorySummaryLoading = true;
+    maintenanceHistorySummaryError = '';
+    maintenanceHistorySummary = '';
+    try {
+      const summary = await resumirHistoricoPeca(
+        maintenanceHistorySearch.trim(),
+        result.registros.slice(0, 20),
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      if (summary.fallbackReason) {
+        maintenanceHistorySummaryError = summary.message ?? 'A IA não conseguiu resumir o histórico agora.';
+      } else {
+        maintenanceHistorySummary = summary.resposta ?? '';
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        maintenanceHistorySummaryError = error instanceof Error
+          ? error.message
+          : 'Não foi possível resumir o histórico.';
+      }
+    } finally {
+      if (maintenanceHistorySummaryAbortController === controller) {
+        maintenanceHistorySummaryLoading = false;
+        maintenanceHistorySummaryAbortController = null;
       }
     }
   }
@@ -1697,7 +1787,7 @@
       <div class="stock-brand"><div class="brand-mark"><Warehouse size={21} /></div><div><p class="eyebrow">ARMAZÉM · ESTOQUE</p><strong>{selectedItem ? 'Detalhes do item' : 'Consulta de materiais'}</strong></div></div>
       <div class="stock-header-actions">
         <button type="button" class="primary-action" onclick={openNewItem}><Plus size={18} /> Cadastrar peça</button>
-        <button type="button" class="maintenance-history-button" onclick={() => { maintenanceHistoryOpen = true; maintenanceHistorySearch = ''; maintenanceHistoryResult = null; }}><ClipboardList size={18} /> Histórico</button>
+        <button type="button" class="maintenance-history-button" onclick={openMaintenanceHistory}><ClipboardList size={18} /> Histórico</button>
         <div class="employee-chip"><span>{employee?.name ?? 'Funcionário'} · {employee?.matricula}</span><button title="Sair ou trocar funcionário" aria-label="Sair ou trocar funcionário" onclick={logout}><LogOut size={18} /></button></div>
       </div>
     </header>
@@ -1732,13 +1822,13 @@
     {:else if maintenanceHistoryOpen}
       <section class="maintenance-history-page">
         <div class="maintenance-history-heading">
-          <button class="back-button" type="button" onclick={() => { maintenanceHistoryOpen = false; maintenanceHistoryAbortController?.abort(); maintenanceHistoryLoading = false; }}><ArrowLeft size={18} /> Voltar ao estoque</button>
+          <button class="back-button" type="button" onclick={() => { maintenanceHistoryOpen = false; if (maintenanceHistoryDebounceTimer) clearTimeout(maintenanceHistoryDebounceTimer); maintenanceHistoryDebounceTimer = null; maintenanceHistoryAbortController?.abort(); maintenanceHistorySummaryAbortController?.abort(); maintenanceHistoryLoading = false; maintenanceHistorySummaryLoading = false; }}><ArrowLeft size={18} /> Voltar ao estoque</button>
           <div><p class="eyebrow">PEÇAS USADAS EM MÁQUINAS</p><h1>Histórico de manutenção</h1></div>
         </div>
         <div class="maintenance-history-search">
           <div class="search-box main-search">
             <Search size={21} />
-            <input bind:value={maintenanceHistorySearch} onkeydown={handleMaintenanceHistoryEnter} placeholder="Ex.: última caneca usada no elevador de canecas 54" aria-label="Pesquisar histórico de manutenção" />
+            <input bind:value={maintenanceHistorySearch} oninput={scheduleMaintenanceHistorySearch} onkeydown={handleMaintenanceHistoryEnter} maxlength="200" placeholder="Ex.: última caneca usada no elevador de canecas 54" aria-label="Pesquisar histórico de manutenção" />
           </div>
           <button type="button" class="primary-action maintenance-history-submit" onclick={() => void requestMaintenanceHistory()} disabled={maintenanceHistoryLoading || !maintenanceHistorySearch.trim()}>
             {maintenanceHistoryLoading ? 'Pesquisando...' : 'Pesquisar'}
@@ -1747,14 +1837,29 @@
         </div>
 
         {#if maintenanceHistoryLoading}<p class="warehouse-loading">Consultando o histórico...</p>{/if}
-        {#if maintenanceHistoryResult?.mode === 'fallback'}
-          <p class="warehouse-warning" role="status">{maintenanceHistoryResult.message ?? 'Não foi possível consultar o histórico agora.'}</p>
-        {:else if maintenanceHistoryResult?.mode === 'ai'}
-          {#if maintenanceHistoryResult.resposta}<div class="warehouse-ai-answer"><p>{maintenanceHistoryResult.resposta}</p></div>{/if}
-          {#each maintenanceHistoryResult.avisos ?? [] as warning}<p class="warehouse-warning">{warning}</p>{/each}
-          {#if maintenanceHistoryResult.registros?.length}
+        {#if maintenanceHistoryError}<p class="warehouse-warning" role="alert">{maintenanceHistoryError}</p>{/if}
+        {#if maintenanceHistoryResult}
+          <div class="maintenance-history-result-heading">
+            <strong>{maintenanceHistoryResult.totalEncontrados} {maintenanceHistoryResult.totalEncontrados === 1 ? 'registro encontrado' : 'registros encontrados'}</strong>
+            <button type="button" class="quiet-button" onclick={() => void summarizeMaintenanceHistory()} disabled={!maintenanceHistoryAiEnabled || !maintenanceHistoryResult.registros.length || maintenanceHistorySummaryLoading}>
+              {maintenanceHistorySummaryLoading ? 'Resumindo...' : 'Resumir com IA'}
+            </button>
+          </div>
+          {#if maintenanceHistoryResult.termosUsados.length}
+            <div class="maintenance-history-terms" aria-label="Termos usados na busca">
+              <span>Termos usados:</span>
+              {#each maintenanceHistoryResult.termosUsados as term}<span class="maintenance-history-term">{term}</span>{/each}
+            </div>
+          {/if}
+          {#if maintenanceHistoryResult.termosNaoEncontrados.length}
+            <p class="warehouse-warning" role="status">Termos não encontrados: {maintenanceHistoryResult.termosNaoEncontrados.join(', ')}</p>
+          {/if}
+          {#each maintenanceHistoryResult.avisos as warning}<p class="warehouse-warning" role="status">{warning}</p>{/each}
+          {#if maintenanceHistorySummary}<div class="warehouse-ai-answer"><p>{maintenanceHistorySummary}</p></div>{/if}
+          {#if maintenanceHistorySummaryError}<p class="warehouse-warning" role="alert">{maintenanceHistorySummaryError}</p>{/if}
+          {#if maintenanceHistoryResult.registros.length}
             <div class="maintenance-history-results">
-              {#each maintenanceHistoryResult.registros as record (record.id)}
+              {#each maintenanceHistoryResult.registros.slice(0, maintenanceHistoryVisibleLimit) as record (record.id)}
                 <article class="maintenance-history-card">
                   <div>
                     <span class="eyebrow">Linha {record.line}</span>
@@ -1770,8 +1875,23 @@
                 </article>
               {/each}
             </div>
+            {#if maintenanceHistoryVisibleLimit < maintenanceHistoryResult.registros.length}
+              <button type="button" class="load-more maintenance-history-more" onclick={() => maintenanceHistoryVisibleLimit += 20}>Mostrar mais</button>
+            {/if}
           {:else}
-            <div class="empty-stock"><ClipboardList size={27} /><p>Nenhum registro encontrado no histórico.</p><span>Tente informar máquina, código da peça, nome da peça ou número da O.S.</span></div>
+            <div class="empty-stock"><ClipboardList size={27} /><p>Nenhum registro encontrado no histórico.</p><span>Tente outro nome de máquina, código ou nome de peça.</span></div>
+          {/if}
+          {#if maintenanceHistoryResult.parciais.length}
+            <section class="maintenance-history-partials">
+              <h2>Linhas com quase todos os termos</h2>
+              {#each maintenanceHistoryResult.parciais as partial (`${partial.record.id}:${partial.missingTerm}`)}
+                <article>
+                  <strong>Linha {partial.record.line}</strong>
+                  <span>Faltou: {partial.missingTerm}</span>
+                  <p>{partial.record.pieceName || 'Peça não informada'} · {partial.record.machineNew || partial.record.machineOld || 'Máquina não informada'}</p>
+                </article>
+              {/each}
+            </section>
           {/if}
         {/if}
       </section>

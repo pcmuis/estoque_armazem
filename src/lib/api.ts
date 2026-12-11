@@ -475,30 +475,36 @@ export type MaintenanceHistoryRecord = {
   usedAt: string;
   usedAtValue: number;
   workOrder: string;
-  text: string;
-  score: number;
+};
+
+export type MaintenanceHistoryPartial = {
+  record: MaintenanceHistoryRecord;
+  missingTerm: string;
 };
 
 export type MaintenanceHistoryResult = {
-  mode: 'ai' | 'fallback';
+  registros: MaintenanceHistoryRecord[];
+  totalEncontrados: number;
+  termosUsados: string[];
+  termosNaoEncontrados: string[];
+  parciais: MaintenanceHistoryPartial[];
+  avisos: string[];
+};
+
+export type MaintenanceHistorySummary = {
   resposta?: string;
-  registros?: MaintenanceHistoryRecord[];
-  totalEncontrados?: number;
-  avisos?: string[];
-  fallbackReason?: 'rate_limit' | 'quota' | 'provider_error' | 'timeout' | 'provider_busy' | 'disabled';
+  fallbackReason?: string;
   message?: string;
 };
 
-export async function searchMaintenanceHistory(query: string, signal: AbortSignal): Promise<MaintenanceHistoryResult> {
+export async function buscarHistoricoPeca(query: string, signal: AbortSignal): Promise<MaintenanceHistoryResult> {
   const { auth } = getFirebaseServices();
   const currentUser = auth.currentUser;
   if (!currentUser) throw new Error('Entre no sistema novamente para consultar o histórico.');
 
   let idToken = await currentUser.getIdToken();
-  const request = () => fetch('/api/ai/buscar', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'history-search', query }),
+  const request = () => fetch(`/api/historico/buscar?${new URLSearchParams({ q: query })}`, {
+    headers: { Authorization: `Bearer ${idToken}` },
     signal
   });
   let response = await request();
@@ -509,6 +515,33 @@ export async function searchMaintenanceHistory(query: string, signal: AbortSigna
 
   const body = await response.json() as MaintenanceHistoryResult & { error?: string };
   if (!response.ok) throw new Error(body.error || 'Não foi possível consultar o histórico.');
+  return body;
+}
+
+export async function resumirHistoricoPeca(
+  query: string,
+  registros: MaintenanceHistoryRecord[],
+  signal: AbortSignal
+): Promise<MaintenanceHistorySummary> {
+  const { auth } = getFirebaseServices();
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Entre no sistema novamente para resumir o histórico.');
+
+  let idToken = await currentUser.getIdToken();
+  const request = () => fetch('/api/ai/buscar', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'history-search', query, records: registros }),
+    signal
+  });
+  let response = await request();
+  if (response.status === 401) {
+    idToken = await currentUser.getIdToken(true);
+    response = await request();
+  }
+
+  const body = await response.json() as MaintenanceHistorySummary & { error?: string };
+  if (!response.ok) throw new Error(body.error || 'Não foi possível resumir o histórico.');
   return body;
 }
 
