@@ -2215,7 +2215,7 @@
       {/if}
       {#if warehouseSearch}
         <div class="inventory-section-heading">
-          <h2>Resultados completos do almoxarifado</h2>
+          <h2>Almoxarifado</h2>
           <span>{warehouseSearch.totalEncontrados} {warehouseSearch.totalEncontrados === 1 ? 'item encontrado' : 'itens encontrados'}</span>
         </div>
         {#if warehouseSearch.termosUsados.length}
@@ -2244,10 +2244,11 @@
         {#each warehouseAiSearch.avisos ?? [] as warning}
           <p class="warehouse-warning">{warning}</p>
         {/each}
-        <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
         {@const isAiMovement = warehouseAiSearch.intencao === 'retirar' || warehouseAiSearch.intencao === 'entrada'}
-        {@const filteredWarehouseResults = isAiMovement ? warehouseResults.filter(warehouseAiResultMatchesLocation) : []}
-        {#if filteredWarehouseResults.length}
+        {#if isAiMovement}
+          <div class="inventory-section-heading"><h2>Almoxarifado</h2></div>
+          {@const filteredWarehouseResults = warehouseResults.filter(warehouseAiResultMatchesLocation)}
+          {#if filteredWarehouseResults.length}
             <div class="warehouse-results">
               {#each filteredWarehouseResults as item}
                 <article class="warehouse-card">
@@ -2273,12 +2274,12 @@
                 </article>
               {/each}
             </div>
-        {:else}
-          <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do almoxarifado corresponde à localização.' : 'Os resultados completos do almoxarifado aparecem abaixo.'}</p>
-        {/if}
-        <div class="inventory-section-heading"><h2>Site</h2></div>
-        {@const filteredSiteResults = siteResults.filter(warehouseAiResultMatchesLocation)}
-        {#if filteredSiteResults.length}
+          {:else}
+            <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do almoxarifado corresponde à localização.' : 'Nenhum item selecionado no almoxarifado.'}</p>
+          {/if}
+          <div class="inventory-section-heading"><h2>Site</h2></div>
+          {@const filteredSiteResults = siteResults.filter(warehouseAiResultMatchesLocation)}
+          {#if filteredSiteResults.length}
             <div class="warehouse-results">
               {#each filteredSiteResults as item}
                 {@const inventoryItem = findSiteInventoryItem(item.id)}
@@ -2320,8 +2321,9 @@
                 </article>
               {/each}
             </div>
-        {:else}
-          <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do site corresponde à localização.' : 'Nenhum resultado no site.'}</p>
+          {:else}
+            <p class="warehouse-empty">{locationFilter ? 'Nenhum resultado do site corresponde à localização.' : 'Nenhum resultado no site.'}</p>
+          {/if}
         {/if}
       {/if}
       {#if warehouseSearch}

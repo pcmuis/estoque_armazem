@@ -3,6 +3,7 @@ import { readdirSync } from 'node:fs';
 import test from 'node:test';
 import {
   buildLiveStockResults,
+  geminiHistoryLiveSetup,
   geminiLiveSetup,
   geminiLiveModels,
   geminiLiveSetupForModel,
@@ -21,6 +22,14 @@ test('limits the Live session to a single read-only stock search tool', () => {
   assert.equal(geminiLiveSetupForModel(geminiLiveReserveModel).model, 'models/gemini-3.8-live');
   assert.deepEqual(geminiLiveModels(), ['gemini-4-live', 'gemini-3.8-live']);
   assert.deepEqual(geminiLiveModels(true), ['gemini-3.8-live']);
+});
+
+test('the history Live setup uses the deterministic history search and sheet synonyms', () => {
+  const declarations = geminiHistoryLiveSetup.tools.flatMap(({ functionDeclarations }) => functionDeclarations);
+
+  assert.deepEqual(declarations.map(({ name }) => name), ['buscar_historico']);
+  assert.match(geminiHistoryLiveSetup.systemInstruction.parts[0].text, /sinônimos e abreviações da planilha/i);
+  assert.match(geminiHistoryLiveSetup.systemInstruction.parts[0].text, /somente os registros retornados/i);
 });
 
 test('selects Gemini text and Live reserves only after provider failures', () => {
