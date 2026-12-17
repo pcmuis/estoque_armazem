@@ -97,6 +97,22 @@ test('keeps machine terms in searches and returns no terms for stopword-only inp
   assert.deepEqual(empty.warnings, ['Digite o nome da peça ou da máquina']);
 });
 
+test('filters requested pieces within the matching machine, not by work-order text', () => {
+  const rows = [
+    historicoHeaders,
+    ['ELEVADOR PRATA', '', 'CAN-1', 'CANECA DO ELEVADOR', '19/11/2026', 'Troca da caneca'],
+    ['ELEVADOR PRATA', '', 'ROL-1', 'ROLAMENTO', '18/11/2026', 'Revisão após troca da caneca'],
+    ['ELEVADOR PRATA', '', 'CAN-2', 'CANECA GUIA', '17/11/2026', 'Troca da caneca'],
+    ['ELEVADOR AZUL', '', 'CAN-3', 'CANECA DO ELEVADOR', '16/11/2026', 'Troca da caneca']
+  ];
+
+  const pieceSearch = searchMaintenanceHistoryRows(rows, 'CANECA DO ELEVADOR PRATA');
+  const machineSearch = searchMaintenanceHistoryRows(rows, 'ELEVADOR PRATA');
+
+  assert.deepEqual(pieceSearch.records.map(({ pieceCode }) => pieceCode), ['CAN-1', 'CAN-2']);
+  assert.equal(machineSearch.totalFound, 3);
+});
+
 test('returns every matching fixture row in date order and gives precise partials', () => {
   const result = searchMaintenanceHistoryRows(historicoCompleto, 'rolamento resfriador de esteira 1');
 

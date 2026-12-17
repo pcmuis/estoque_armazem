@@ -117,6 +117,8 @@ export type MaintenanceHistoryResult = {
 type IndexedRecord = {
   record: MaintenanceHistoryRecord;
   tokens: string[];
+  machineTokens: string[];
+  pieceTokens: string[];
 };
 
 function headerValue(headers: string[], row: string[], aliases: string[]) {
@@ -219,18 +221,34 @@ export function searchMaintenanceHistoryRows(
       record,
       tokens: [...new Set([
         machineNew, machineOld, pieceCode, pieceName, usedAt, workOrder
-      ].flatMap(matcher.tokenize))]
+      ].flatMap(matcher.tokenize))],
+      machineTokens: [...new Set([machineNew, machineOld].flatMap(matcher.tokenize))],
+      pieceTokens: [...new Set([pieceCode, pieceName].flatMap(matcher.tokenize))]
     });
   }
 
   const termPresence = new Map(matcher.terms.map((term) => [term, false]));
+  const termScope = new Map(matcher.terms.map((term) => [term, 'any' as 'machine' | 'piece' | 'any']));
   for (const { tokens } of indexedRecords) {
     for (const term of matcher.terms) {
       if (matcher.matches(term, tokens)) termPresence.set(term, true);
     }
   }
 
-  const matchesTerm = (entry: IndexedRecord, term: string) => matcher.matches(term, entry.tokens);
+  for (const term of matcher.terms) {
+    if (indexedRecords.some(({ machineTokens }) => matcher.matches(term, machineTokens))) {
+      termScope.set(term, 'machine');
+    } else if (indexedRecords.some(({ pieceTokens }) => matcher.matches(term, pieceTokens))) {
+      termScope.set(term, 'piece');
+    }
+  }
+
+  const matchesTerm = (entry: IndexedRecord, term: string) => {
+    const scope = termScope.get(term);
+    if (scope === 'machine') return matcher.matches(term, entry.machineTokens);
+    if (scope === 'piece') return matcher.matches(term, entry.pieceTokens);
+    return matcher.matches(term, entry.tokens);
+  };
   const matchingEntries = indexedRecords.filter((entry) =>
     matcher.terms.every((term) => matchesTerm(entry, term))
   );
