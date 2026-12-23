@@ -383,7 +383,7 @@ service cloud.firestore {
               && request.resource.data.employeeId == request.auth.uid)
             || (isEmployee()
               && request.resource.data.role == 'employee'
-              && request.resource.data.employeeId == employeeId()));
+              && request.resource.data.employeeId == employeeId())));
       allow update, delete: if false;
     }
 
