@@ -240,7 +240,6 @@
       (userRole === 'admin' && page === 'items');
     if (!user || !userRole || !searchPage || selectedItem || !term) {
       warehouseAiAbortController?.abort();
-      warehouseAiAbortController = null;
       warehouseAiSearch = null;
       warehouseAiNotice = '';
       warehouseAiLoading = false;
@@ -248,16 +247,13 @@
     }
 
     warehouseAiAbortController?.abort();
-    warehouseAiAbortController = null;
     warehouseAiSearch = null;
     warehouseAiNotice = '';
     if (warehouseAiCooldownUntil > Date.now()) {
       warehouseAiSearch = { mode: 'fallback', fallbackReason: warehouseAiDisabledReason };
-      warehouseAiLoading = false;
       return;
     }
 
-    warehouseAiLoading = true;
     warehouseAiDebounceTimer = setTimeout(() => {
       warehouseAiDebounceTimer = null;
       void requestWarehouseAi(term);
@@ -1946,7 +1942,7 @@
       </section>
     {:else}
       <section class="inventory-page">
-        <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div>{#if !warehouseLoading && !warehouseAiLoading}<p>{warehouseAiVisibleResultCount()} {warehouseAiVisibleResultCount() === 1 ? 'resultado' : 'resultados'}</p>{/if}</div>
+        <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div><p>{search.trim() && !warehouseAiSearch ? 'Buscando...' : `${warehouseAiVisibleResultCount()} ${warehouseAiVisibleResultCount() === 1 ? 'resultado' : 'resultados'}`}</p></div>
         <div class="inventory-search-row">
           <div class="search-box main-search"><Search size={21} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Nome, código ou informação adicional" aria-label="Buscar materiais" /><kbd>↵</kbd></div>
           <button class="live-chat-open" type="button" onclick={() => { liveChatScope = 'stock'; liveChatOpen = true; }}><Mic size={18} /> Conversar</button>
@@ -2372,13 +2368,7 @@
           {/if}
         {/if}
       {/if}
-      {#if warehouseLoading || warehouseAiLoading}
-        <div class="query-loading-video" role="status" aria-label="Consultando o almoxarifado">
-          <video autoplay loop muted playsinline aria-hidden="true">
-            <source src="https://pub-220aa6c9d5414e8bb028d3e250f4e60b.r2.dev/items/gemini_generated_video_7dd5ffd4.mp4" type="video/mp4" />
-          </video>
-        </div>
-      {/if}
+      {#if warehouseLoading}<p class="warehouse-loading">Buscando no almoxarifado...</p>{/if}
       {#if warehouseError}
         {#if userRole === 'admin'}
           <p class="warehouse-error" role="alert">Não foi possível consultar o almoxarifado: {warehouseError}</p>
