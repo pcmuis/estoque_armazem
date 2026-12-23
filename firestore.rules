@@ -245,7 +245,7 @@ service cloud.firestore {
         && movement.keys().hasOnly([
           'itemId', 'itemNameSnapshot', 'itemCode', 'employeeId', 'employeeNameSnapshot',
           'matriculaSnapshot', 'movementType', 'quantity', 'quantityBefore', 'quantityAfter',
-          'unitSnapshot', 'reason', 'createdAt', 'idempotencyKey'
+          'unitSnapshot', 'reason', 'createdAt', 'idempotencyKey', 'itemSnapshot'
         ])
         && movement.keys().hasAll([
           'itemId', 'itemNameSnapshot', 'itemCode', 'employeeId', 'employeeNameSnapshot',
@@ -272,15 +272,18 @@ service cloud.firestore {
             && getAfter(itemPath).data.name == movement.itemNameSnapshot
             && getAfter(itemPath).data.code == movement.itemCode
             && getAfter(itemPath).data.quantity == movement.quantity
-            && getAfter(itemPath).data.unit == movement.unitSnapshot)
+            && getAfter(itemPath).data.unit == movement.unitSnapshot
+            && movement.itemSnapshot == getAfter(itemPath).data)
           || (movement.movementType == 'item_deleted'
-            && movementId == 'item_deleted_' + movement.itemId
+            && (movementId == 'item_deleted_' + movement.itemId
+              || movementId.matches('^item_deleted_' + movement.itemId + '_[A-Za-z0-9-]{36}$'))
             && exists(itemPath)
             && !existsAfter(itemPath)
             && get(itemPath).data.name == movement.itemNameSnapshot
             && get(itemPath).data.code == movement.itemCode
             && get(itemPath).data.quantity == movement.quantity
-            && get(itemPath).data.unit == movement.unitSnapshot));
+            && get(itemPath).data.unit == movement.unitSnapshot
+            && movement.itemSnapshot == get(itemPath).data));
     }
 
     function validEmployeeItemAudit(movementId) {

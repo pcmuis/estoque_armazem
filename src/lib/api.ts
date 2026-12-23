@@ -9,6 +9,7 @@ import {
 import { getEmployeeAccountAuth, getFirebaseServices } from './firebase';
 import { createTimedCache } from './item-cache';
 import { getItemSearchText } from './item-search';
+import { canUndoMovement, inverseMovementType } from './movement-undo';
 import type { Employee, InventoryItem, StockMovement } from './types';
 
 const employeeEmailDomain = '@staff.estoquearmazem.invalid';
@@ -752,18 +753,28 @@ export async function listMovements(itemId?: string, cursor?: QueryDocumentSnaps
   const user = auth.currentUser;
   const employeeEmail = isEmployeeEmail(user?.email ?? null);
   const constraints: QueryConstraint[] = [];
+  let employeeId = '';
   if (itemId) constraints.push(where('itemId', '==', itemId));
   if (employeeEmail && user) {
     const access = await getDoc(doc(db, 'employeeAuth', user.uid));
     if (!access.exists() || access.get('active') !== true) throw new Error('Acesso de mantenedor inativo ou não cadastrado.');
-    constraints.push(where('employeeId', '==', access.get('employeeId')));
+    employeeId = String(access.get('employeeId'));
+    constraints.push(where('employeeId', '==', employeeId));
   }
   const snapshot = await getDocs(query(
     base, ...constraints, orderBy('createdAt', 'desc'), ...(cursor ? [startAfter(cursor)] : []), limit(100)
   ));
+  const movements = snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as StockMovement);
+  const reversedMovementIds: string[] = [];
+  for (let offset = 0; !employeeEmail && offset < movements.length; offset += 30) {
+    const movementIds = movements.slice(offset, offset + 30).map(({ id }) => id);
+    const reversals = await getDocs(query(base, where('reversesMovementId', 'in', movementIds)));
+    reversedMovementIds.push(...reversals.docs.map((entry) => String(entry.get('reversesMovementId'))));
+  }
   return {
-    movements: snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as StockMovement),
-    cursor: snapshot.docs.at(-1)
+    movements,
+    cursor: snapshot.docs.at(-1),
+    reversedMovementIds
   };
 }
 
@@ -851,6 +862,137 @@ export async function recordMovement(input: { itemId: string; movementType: 'ent
   });
   invalidateItemCaches();
   return { data: { quantityAfter } };
+}
+
+function sameSnapshotValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left instanceof Timestamp && right instanceof Timestamp) return left.isEqual(right);
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, index) => sameSnapshotValue(value, right[index]));
+  }
+  if (left && right && typeof left === 'object' && typeof right === 'object') {
+    const leftEntries = Object.entries(left);
+    const rightEntries = Object.entries(right);
+    return leftEntries.length === rightEntries.length &&
+      leftEntries.every(([key, value]) =>
+        Object.hasOwn(right, key) && sameSnapshotValue(value, (right as Record<string, unknown>)[key]));
+  }
+  return false;
+}
+
+export async function undoMovement(movementId: string) {
+  const { auth, db } = getFirebaseServices();
+  const user = auth.currentUser;
+  if (!user || (await loadAccessProfile(user)).role !== 'admin') {
+    throw new Error('Somente administradores podem reverter movimentações.');
+  }
+  if (!movementId || movementId.includes('/')) throw new Error('Movimentação inválida.');
+
+  const originalRef = doc(db, 'stockMovements', movementId);
+  const originalBeforeTransaction = await getDoc(originalRef);
+  if (!originalBeforeTransaction.exists()) throw new Error('Movimentação não encontrada.');
+  const initialData = originalBeforeTransaction.data();
+  if (typeof initialData.itemId !== 'string' || !initialData.itemId ||
+      typeof initialData.itemCode !== 'string' || !initialData.itemCode) {
+    throw new Error('O histórico desta movimentação está incompleto.');
+  }
+  const itemId = initialData.itemId;
+  const itemCode = initialData.itemCode;
+  const itemRef = doc(db, 'items', itemId);
+  const codeRef = doc(db, 'itemCodes', await hashId(normalize(itemCode)));
+  const reversalRef = doc(db, 'stockMovements', `reversal_${movementId}`);
+
+  await runTransaction(db, async (transaction) => {
+    const [originalSnapshot, reversalSnapshot, itemSnapshot, codeSnapshot] = await Promise.all([
+      transaction.get(originalRef),
+      transaction.get(reversalRef),
+      transaction.get(itemRef),
+      transaction.get(codeRef)
+    ]);
+    if (!originalSnapshot.exists()) throw new Error('Movimentação não encontrada.');
+    if (reversalSnapshot.exists()) throw new Error('Esta ação já foi revertida.');
+
+    const original = { id: originalSnapshot.id, ...originalSnapshot.data() } as StockMovement;
+    if (!canUndoMovement(original)) throw new Error('Este registro não pode ser revertido.');
+    const snapshot = original.itemSnapshot;
+    const reversedMovement = {
+      employeeId: user.uid,
+      employeeNameSnapshot: user.displayName ?? user.email ?? 'Administração',
+      matriculaSnapshot: 'ADMIN',
+      itemId: original.itemId,
+      itemNameSnapshot: original.itemNameSnapshot,
+      itemCode: original.itemCode,
+      quantity: original.quantity,
+      quantityBefore: original.quantity,
+      quantityAfter: original.quantity,
+      reason: `Estorno da movimentação ${original.id}`,
+      createdAt: serverTimestamp(),
+      idempotencyKey: reversalRef.id,
+      reversesMovementId: original.id
+    };
+
+    const inverseType = inverseMovementType(original.movementType);
+    if (inverseType) {
+      if (!itemSnapshot.exists()) throw new Error('O item desta movimentação não está mais cadastrado.');
+      const before = Number(itemSnapshot.get('quantity'));
+      const after = before + (inverseType === 'entry' ? original.quantity : -original.quantity);
+      if (!validQuantity(original.quantity) || original.quantity <= 0 || !validQuantity(after)) {
+        throw new Error('O estorno resultaria em uma quantidade inválida.');
+      }
+      transaction.update(itemRef, {
+        quantity: after,
+        stockStatus: after <= 0 ? 'empty' : after <= Number(itemSnapshot.get('minimumStock')) ? 'low' : 'normal',
+        updatedAt: serverTimestamp(),
+        lastMovementId: reversalRef.id
+      });
+      transaction.set(reversalRef, {
+        ...reversedMovement,
+        movementType: inverseType,
+        quantityBefore: before,
+        quantityAfter: after
+      });
+      return;
+    }
+
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) ||
+        snapshot.code !== original.itemCode || snapshot.name !== original.itemNameSnapshot) {
+      throw new Error('Este registro não contém os dados necessários para restaurar o item.');
+    }
+
+    if (original.movementType === 'item_deleted') {
+      if (itemSnapshot.exists()) throw new Error('Já existe um item com este identificador.');
+      if (codeSnapshot.exists() && codeSnapshot.get('itemId') !== original.itemId) {
+        throw new Error('O código deste item já está sendo usado por outro item.');
+      }
+      transaction.set(itemRef, snapshot);
+      transaction.set(codeRef, {
+        itemId: original.itemId,
+        ...(isGeneratedItemCode(original.itemCode) ? { generated: true } : {})
+      });
+      transaction.set(reversalRef, {
+        ...reversedMovement,
+        movementType: 'item_restored',
+        itemSnapshot: snapshot
+      });
+      return;
+    }
+
+    if (original.movementType !== 'item_created' || !itemSnapshot.exists() ||
+        !sameSnapshotValue(itemSnapshot.data(), snapshot)) {
+      throw new Error('O item foi alterado depois do cadastro e não pode ser removido por este estorno.');
+    }
+    if (!codeSnapshot.exists() || codeSnapshot.get('itemId') !== original.itemId) {
+      throw new Error('O código do item não corresponde mais ao cadastro original.');
+    }
+    transaction.delete(itemRef);
+    if (!isGeneratedItemCode(original.itemCode)) transaction.delete(codeRef);
+    transaction.set(reversalRef, {
+      ...reversedMovement,
+      movementType: 'item_deleted',
+      itemSnapshot: snapshot
+    });
+  });
+  invalidateItemCaches();
 }
 
 export async function saveItem(input: Record<string, unknown>) {
@@ -991,6 +1133,12 @@ export async function saveItem(input: Record<string, unknown>) {
       updatedAt: serverTimestamp()
     };
     const hasInitialStock = employeeEmail && !itemSnapshot.exists() && quantity > 0;
+    const itemDocument = {
+      ...payload,
+      ...(itemSnapshot.exists() ? {} : { createdAt: serverTimestamp() }),
+      ...(employeeEmail && !itemSnapshot.exists() ? { createdByUid: user.uid } : {}),
+      ...(hasInitialStock ? { lastMovementId: initialMovementId } : {})
+    };
     if (!itemSnapshot.exists()) {
       transaction.set(creationEventRef, {
         itemId,
@@ -1006,15 +1154,11 @@ export async function saveItem(input: Record<string, unknown>) {
         unitSnapshot: String(input.unit ?? 'UN').slice(0, 20),
         reason: 'Item cadastrado',
         createdAt: serverTimestamp(),
-        idempotencyKey: creationEventRef.id
+        idempotencyKey: creationEventRef.id,
+        itemSnapshot: itemDocument
       });
     }
-    transaction.set(itemRef, {
-      ...payload,
-      ...(itemSnapshot.exists() ? {} : { createdAt: serverTimestamp() }),
-      ...(employeeEmail && !itemSnapshot.exists() ? { createdByUid: user.uid } : {}),
-      ...(hasInitialStock ? { lastMovementId: initialMovementId } : {})
-    }, { merge: true });
+    transaction.set(itemRef, itemDocument, { merge: true });
     transaction.set(codeRef, { itemId, ...(isGeneratedItemCode(code) ? { generated: true } : {}) });
     if (!itemSnapshot.exists() && quantity > 0) {
       transaction.set(initialMovementRef, {
@@ -1240,7 +1384,7 @@ export async function deleteItem(itemId: string) {
   const user = auth.currentUser;
   if (!user) throw new Error('Entre no sistema para excluir itens.');
   const itemRef = doc(db, 'items', itemId);
-  const deletionEventRef = doc(db, 'stockMovements', `item_deleted_${itemId}`);
+  const deletionEventRef = doc(db, 'stockMovements', `item_deleted_${itemId}_${crypto.randomUUID()}`);
   const employeeEmail = isEmployeeEmail(user.email);
   const employeeAccess = employeeEmail ? await getDoc(doc(db, 'employeeAuth', user.uid)) : undefined;
   if (employeeEmail && (!employeeAccess?.exists() || employeeAccess.get('active') !== true)) {
@@ -1248,17 +1392,12 @@ export async function deleteItem(itemId: string) {
   }
   const employeeId = employeeEmail ? String(employeeAccess?.get('employeeId') ?? '') : '';
   const employeeRef = employeeEmail ? doc(db, 'employees', employeeId) : undefined;
-  let objectKeysToDelete: string[] = [];
   await runTransaction(db, async (transaction) => {
     const [currentItem, employeeSnapshot] = await Promise.all([
       transaction.get(itemRef),
       employeeRef ? transaction.get(employeeRef) : Promise.resolve(undefined)
     ]);
     if (!currentItem.exists()) throw new Error('Item não encontrado.');
-    const storedKeys = currentItem.get('imageObjectKeys');
-    objectKeysToDelete = Array.isArray(storedKeys)
-      ? storedKeys.filter((key): key is string => typeof key === 'string' && key.length > 0)
-      : [];
     const employee = employeeSnapshot?.data();
     if (employeeEmail && (!employee || employee.authUid !== user.uid || employee.active !== true)) {
       throw new Error('Funcionário inativo.');
@@ -1279,18 +1418,14 @@ export async function deleteItem(itemId: string) {
       unitSnapshot: String(currentItem.get('unit') ?? 'UN'),
       reason: 'Item excluído',
       createdAt: serverTimestamp(),
-      idempotencyKey: deletionEventRef.id
+      idempotencyKey: deletionEventRef.id,
+      itemSnapshot: currentItem.data()
     });
     if (codeSnapshot.exists() && codeSnapshot.get('itemId') === itemId &&
         !isGeneratedItemCode(String(currentItem.get('code')))) transaction.delete(codeRef);
     transaction.delete(itemRef);
   });
   invalidateItemCaches();
-  try {
-    await deleteStoredImages(objectKeysToDelete);
-  } catch (error) {
-    throw new Error(`A peça foi excluída, mas não foi possível remover todas as imagens do R2: ${error instanceof Error ? error.message : 'erro desconhecido'}`);
-  }
 }
 
 export async function passwordReset(email: string) {

@@ -10,12 +10,13 @@
   import { onAuthStateChanged, type User } from 'firebase/auth';
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
-    completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText,
+    completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText, undoMovement,
     buscarHistoricoPeca, diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, resumirHistoricoPeca, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
   import { AlmoxApiError, type AiCadastroChatMessage, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MaintenanceHistoryResult, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
   import { filterInventoryItems } from './lib/item-search';
+  import { canUndoMovement } from './lib/movement-undo';
 
   type UserRole = 'admin' | 'employee' | null;
   type Page = 'overview' | 'items' | 'employees' | 'movements';
@@ -154,9 +155,11 @@
   let chosenImages = $state<File[]>([]);
   let selectedImageIndex = $state(0);
   let historySearch = $state('');
-  let movementTypeFilter = $state<'all' | 'entry' | 'withdrawal' | 'item_created' | 'item_deleted'>('all');
+  let movementTypeFilter = $state<'all' | 'entry' | 'withdrawal' | 'item_created' | 'item_deleted' | 'item_restored'>('all');
   let historyFromDate = $state('');
   let historyToDate = $state('');
+  let reversedMovementIds = $state<string[]>([]);
+  let undoingMovementId = $state('');
 
   onMount(() => {
     if (!auth) {
@@ -237,6 +240,7 @@
       (userRole === 'admin' && page === 'items');
     if (!user || !userRole || !searchPage || selectedItem || !term) {
       warehouseAiAbortController?.abort();
+      warehouseAiAbortController = null;
       warehouseAiSearch = null;
       warehouseAiNotice = '';
       warehouseAiLoading = false;
@@ -244,13 +248,16 @@
     }
 
     warehouseAiAbortController?.abort();
+    warehouseAiAbortController = null;
     warehouseAiSearch = null;
     warehouseAiNotice = '';
     if (warehouseAiCooldownUntil > Date.now()) {
       warehouseAiSearch = { mode: 'fallback', fallbackReason: warehouseAiDisabledReason };
+      warehouseAiLoading = false;
       return;
     }
 
+    warehouseAiLoading = true;
     warehouseAiDebounceTimer = setTimeout(() => {
       warehouseAiDebounceTimer = null;
       void requestWarehouseAi(term);
@@ -284,11 +291,11 @@
     warehouseError = '';
     warehouseDiagnosis = null;
     warehouseDiagnosisError = '';
+    warehouseLoading = true;
     const controller = new AbortController();
     warehouseAbortController?.abort();
     warehouseAbortController = controller;
     const timer = setTimeout(async () => {
-      warehouseLoading = true;
       try {
         const result = await searchAlmoxarifado(term, controller.signal);
         if (!controller.signal.aborted) warehouseSearch = result;
@@ -693,6 +700,7 @@
     if (maintenanceHistoryDebounceTimer) clearTimeout(maintenanceHistoryDebounceTimer);
     maintenanceHistoryDebounceTimer = null;
     maintenanceHistoryAbortController?.abort();
+    maintenanceHistoryAbortController = null;
     maintenanceHistorySummaryAbortController?.abort();
     maintenanceHistoryLoading = false;
     maintenanceHistorySummaryLoading = false;
@@ -704,6 +712,7 @@
 
     const term = maintenanceHistorySearch.trim();
     if (!term) return;
+    maintenanceHistoryLoading = true;
     maintenanceHistoryDebounceTimer = setTimeout(() => {
       maintenanceHistoryDebounceTimer = null;
       void requestMaintenanceHistory(term);
@@ -906,6 +915,7 @@
       adminItems = nextItems;
       employees = nextEmployees;
       movements = nextMovements.movements;
+      reversedMovementIds = nextMovements.reversedMovementIds;
       movementCursor = nextMovements.cursor;
       hasMoreMovements = nextMovements.movements.length === 100;
       dashboardSummary = summary.data;
@@ -929,6 +939,7 @@
     try {
       const result = await listMovements();
       movements = result.movements;
+      reversedMovementIds = result.reversedMovementIds;
       movementCursor = result.cursor;
       hasMoreMovements = result.movements.length === 100;
     } catch (error) { showError(error); }
@@ -940,10 +951,34 @@
     try {
       const result = await listMovements(undefined, movementCursor);
       movements = [...movements, ...result.movements];
+      reversedMovementIds = [...new Set([...reversedMovementIds, ...result.reversedMovementIds])];
       movementCursor = result.cursor;
       hasMoreMovements = result.movements.length === 100;
     } catch (error) { showError(error); }
     finally { loadingMoreMovements = false; }
+  }
+
+  async function undoHistoryMovement(movement: StockMovement) {
+    if (!canUndoMovement(movement) || reversedMovementIds.includes(movement.id) || undoingMovementId) return;
+    const action = movement.movementType === 'entry'
+      ? `retirar ${movement.quantity} unidade(s) adicionada(s)`
+      : movement.movementType === 'withdrawal'
+        ? `devolver ${movement.quantity} unidade(s) retirada(s)`
+        : movement.movementType === 'item_created'
+          ? 'remover o item cadastrado (somente se ele não tiver sido alterado)'
+          : 'restaurar o item excluído';
+    if (!window.confirm(`Reverter esta ação e ${action}? O estorno ficará registrado no histórico.`)) return;
+    undoingMovementId = movement.id;
+    clearMessages();
+    try {
+      await undoMovement(movement.id);
+      successMessage = 'Ação revertida. O estorno foi registrado no histórico.';
+      await loadAdminData();
+    } catch (error) {
+      showError(error);
+    } finally {
+      undoingMovementId = '';
+    }
   }
 
   async function submitEmployeeAccess(event: SubmitEvent) {
@@ -1611,8 +1646,16 @@
       entry: 'Entrada',
       withdrawal: 'Retirada',
       item_created: 'Item cadastrado',
-      item_deleted: 'Item excluído'
+      item_deleted: 'Item excluído',
+      item_restored: 'Item restaurado'
     })[type];
+  }
+  function canUndoHistoryMovement(movement: StockMovement) {
+    if (!canUndoMovement(movement)) return false;
+    if (movement.movementType === 'entry' || movement.movementType === 'withdrawal') {
+      return adminItems.some((item) => item.id === movement.itemId);
+    }
+    return true;
   }
   function stockStatus(item: InventoryItem) {
     if (item.quantity <= 0) return 'empty';
@@ -1774,7 +1817,7 @@
       {:else}
         <section class="content-section records-page">
           <div class="section-heading"><div><p class="eyebrow">AUDITORIA</p><h2>Histórico imutável</h2></div></div>
-          <div class="toolbar movement-filters"><div class="search-box"><Search size={19} /><input bind:value={historySearch} placeholder="Filtrar funcionário, matrícula, item ou código" /></div><select aria-label="Tipo de movimentação" bind:value={movementTypeFilter}><option value="all">Todos os tipos</option><option value="entry">Entradas</option><option value="withdrawal">Retiradas</option><option value="item_created">Cadastros</option><option value="item_deleted">Exclusões</option></select><label class="date-filter">DE<input type="date" bind:value={historyFromDate} /></label><label class="date-filter">ATÉ<input type="date" bind:value={historyToDate} /></label><button class="quiet-button" onclick={loadMovementPage}>Atualizar <ChevronDown size={16} /></button></div>
+          <div class="toolbar movement-filters"><div class="search-box"><Search size={19} /><input bind:value={historySearch} placeholder="Filtrar funcionário, matrícula, item ou código" /></div><select aria-label="Tipo de movimentação" bind:value={movementTypeFilter}><option value="all">Todos os tipos</option><option value="entry">Entradas</option><option value="withdrawal">Retiradas</option><option value="item_created">Cadastros</option><option value="item_deleted">Exclusões</option><option value="item_restored">Restaurações</option></select><label class="date-filter">DE<input type="date" bind:value={historyFromDate} /></label><label class="date-filter">ATÉ<input type="date" bind:value={historyToDate} /></label><button class="quiet-button" onclick={loadMovementPage}>Atualizar <ChevronDown size={16} /></button></div>
           {#if filteredMovements.length}{@render MovementList(filteredMovements)}{:else}<p class="empty-state">Nenhuma movimentação corresponde ao filtro.</p>{/if}
           {#if hasMoreMovements}<button class="load-more" onclick={loadMoreMovements} disabled={loadingMoreMovements}>{loadingMoreMovements ? 'CARREGANDO...' : 'CARREGAR MAIS MOVIMENTAÇÕES'} <ChevronDown size={18} /></button>{/if}
         </section>
@@ -1831,12 +1874,18 @@
             <input bind:value={maintenanceHistorySearch} oninput={scheduleMaintenanceHistorySearch} onkeydown={handleMaintenanceHistoryEnter} maxlength="200" placeholder="Ex.: última caneca usada no elevador de canecas 54" aria-label="Pesquisar histórico de manutenção" />
           </div>
           <button type="button" class="primary-action maintenance-history-submit" onclick={() => void requestMaintenanceHistory()} disabled={maintenanceHistoryLoading || !maintenanceHistorySearch.trim()}>
-            {maintenanceHistoryLoading ? 'Pesquisando...' : 'Pesquisar'}
+            Pesquisar
           </button>
           <button type="button" class="live-chat-open maintenance-history-live" onclick={() => { liveChatScope = 'history'; liveChatOpen = true; }}><Mic size={18} /> Conversar</button>
         </div>
 
-        {#if maintenanceHistoryLoading}<p class="warehouse-loading">Consultando o histórico...</p>{/if}
+        {#if maintenanceHistoryLoading}
+          <div class="query-loading-video" role="status" aria-label="Consultando o histórico">
+            <video autoplay loop muted playsinline aria-hidden="true">
+              <source src="https://pub-220aa6c9d5414e8bb028d3e250f4e60b.r2.dev/items/gemini_generated_video_7dd5ffd4.mp4" type="video/mp4" />
+            </video>
+          </div>
+        {/if}
         {#if maintenanceHistoryError}<p class="warehouse-warning" role="alert">{maintenanceHistoryError}</p>{/if}
         {#if maintenanceHistoryResult}
           <div class="maintenance-history-result-heading">
@@ -1897,7 +1946,7 @@
       </section>
     {:else}
       <section class="inventory-page">
-        <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div><p>{search.trim() && !warehouseAiSearch ? 'Buscando...' : `${warehouseAiVisibleResultCount()} ${warehouseAiVisibleResultCount() === 1 ? 'resultado' : 'resultados'}`}</p></div>
+        <div class="inventory-intro"><div><p class="eyebrow">CONSULTA RÁPIDA</p><h1>Encontre seu material.</h1></div>{#if !warehouseLoading && !warehouseAiLoading}<p>{warehouseAiVisibleResultCount()} {warehouseAiVisibleResultCount() === 1 ? 'resultado' : 'resultados'}</p>{/if}</div>
         <div class="inventory-search-row">
           <div class="search-box main-search"><Search size={21} /><input bind:value={search} onkeydown={handleWarehouseAiEnter} placeholder="Nome, código ou informação adicional" aria-label="Buscar materiais" /><kbd>↵</kbd></div>
           <button class="live-chat-open" type="button" onclick={() => { liveChatScope = 'stock'; liveChatOpen = true; }}><Mic size={18} /> Conversar</button>
@@ -2323,7 +2372,13 @@
           {/if}
         {/if}
       {/if}
-      {#if warehouseLoading}<p class="warehouse-loading">Buscando no almoxarifado...</p>{/if}
+      {#if warehouseLoading || warehouseAiLoading}
+        <div class="query-loading-video" role="status" aria-label="Consultando o almoxarifado">
+          <video autoplay loop muted playsinline aria-hidden="true">
+            <source src="https://pub-220aa6c9d5414e8bb028d3e250f4e60b.r2.dev/items/gemini_generated_video_7dd5ffd4.mp4" type="video/mp4" />
+          </video>
+        </div>
+      {/if}
       {#if warehouseError}
         {#if userRole === 'admin'}
           <p class="warehouse-error" role="alert">Não foi possível consultar o almoxarifado: {warehouseError}</p>
@@ -2337,7 +2392,38 @@
 {/snippet}
 
 {#snippet MovementList(entries: StockMovement[])}
-  <div class="movement-list">{#each entries as movement (movement.id)}<article class="movement-row"><span class="movement-icon" class:movement-in={movement.movementType === 'entry' || movement.movementType === 'item_created'}>{#if movement.movementType === 'entry'}<PackagePlus size={18} />{:else if movement.movementType === 'withdrawal'}<ArrowDownLeft size={18} />{:else if movement.movementType === 'item_created'}<PackagePlus size={18} />{:else}<Trash2 size={18} />{/if}</span><div class="movement-copy"><strong>{movement.itemNameSnapshot}</strong><span>{movement.employeeNameSnapshot} · {movement.matriculaSnapshot} · {movement.itemCode}</span><small>{movement.reason || movementLabel(movement.movementType)} · {formatDate(movement.createdAt?.seconds)}</small></div><div class="movement-quantity" class:entry-quantity={movement.movementType === 'entry' || movement.movementType === 'item_created'}>{#if movement.movementType === 'entry' || movement.movementType === 'withdrawal'}<strong>{movement.movementType === 'entry' ? '+' : '−'}{movement.quantity}</strong><small>{movement.quantityBefore} → {movement.quantityAfter}</small>{:else}<strong>{movement.movementType === 'item_created' ? 'CADASTRADO' : 'EXCLUÍDO'}</strong><small>Saldo: {movement.quantity} {movement.unitSnapshot ?? ''}</small>{/if}</div></article>{/each}</div>
+  <div class="movement-list">
+    {#each entries as movement (movement.id)}
+      <article class="movement-row">
+        <span class="movement-icon" class:movement-in={movement.movementType === 'entry' || movement.movementType === 'item_created' || movement.movementType === 'item_restored'}>
+          {#if movement.movementType === 'entry' || movement.movementType === 'item_created' || movement.movementType === 'item_restored'}<PackagePlus size={18} />
+          {:else if movement.movementType === 'withdrawal'}<ArrowDownLeft size={18} />
+          {:else}<Trash2 size={18} />{/if}
+        </span>
+        <div class="movement-copy">
+          <strong>{movement.itemNameSnapshot}</strong>
+          <span>{movement.employeeNameSnapshot} · {movement.matriculaSnapshot} · {movement.itemCode}</span>
+          <small>{movement.reason || movementLabel(movement.movementType)} · {formatDate(movement.createdAt?.seconds)}</small>
+        </div>
+        <div class="movement-quantity" class:entry-quantity={movement.movementType === 'entry' || movement.movementType === 'item_created' || movement.movementType === 'item_restored'}>
+          {#if movement.movementType === 'entry' || movement.movementType === 'withdrawal'}
+            <strong>{movement.movementType === 'entry' ? '+' : '−'}{movement.quantity}</strong>
+            <small>{movement.quantityBefore} → {movement.quantityAfter}</small>
+          {:else}
+            <strong>{movement.movementType === 'item_created' ? 'CADASTRADO' : movement.movementType === 'item_restored' ? 'RESTAURADO' : 'EXCLUÍDO'}</strong>
+            <small>Saldo: {movement.quantity} {movement.unitSnapshot ?? ''}</small>
+          {/if}
+        </div>
+        {#if reversedMovementIds.includes(movement.id)}
+          <span class="movement-reversed">REVERTIDO</span>
+        {:else if page === 'movements' && canUndoHistoryMovement(movement)}
+          <button type="button" class="movement-undo" onclick={() => undoHistoryMovement(movement)} disabled={Boolean(undoingMovementId)}>
+            {undoingMovementId === movement.id ? 'REVERTENDO...' : 'Desfazer'}
+          </button>
+        {/if}
+      </article>
+    {/each}
+  </div>
 {/snippet}
 
 {#if user && userRole}
