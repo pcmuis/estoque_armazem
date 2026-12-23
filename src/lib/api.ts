@@ -3,13 +3,14 @@ import {
   signOut, type User
 } from 'firebase/auth';
 import {
-  collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction,
+  addDoc, collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction,
   serverTimestamp, startAfter, Timestamp, updateDoc, where, type QueryConstraint, type QueryDocumentSnapshot
 } from 'firebase/firestore';
 import { getEmployeeAccountAuth, getFirebaseServices } from './firebase';
 import { createTimedCache } from './item-cache';
 import { getItemSearchText } from './item-search';
 import { canUndoMovement, inverseMovementType } from './movement-undo';
+import { isEmployeeWithinAccessSchedule, isValidAccessTime } from './access-schedule';
 import type { Employee, InventoryItem, StockMovement } from './types';
 
 const employeeEmailDomain = '@staff.estoquearmazem.invalid';
@@ -34,6 +35,7 @@ function isEmployeeEmail(email: string | null) {
 function employeeLoginEmail(matricula: string) {
   return `${normalize(matricula)}${employeeEmailDomain}`;
 }
+
 
 async function hashId(value: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -129,9 +131,15 @@ export async function loadAccessProfile(user: User) {
       employeeLoginEmail(String(employeeSnapshot.get('matricula'))) !== user.email) {
       throw new Error('Acesso de mantenedor inativo ou não cadastrado.');
     }
+    const employee = { id: employeeSnapshot.id, ...employeeSnapshot.data() } as Employee;
+    if (!isEmployeeWithinAccessSchedule(employee)) {
+      const start = isValidAccessTime(employee.accessStart) ? employee.accessStart : '00:00';
+      const end = isValidAccessTime(employee.accessEnd) ? employee.accessEnd : '23:59';
+      throw new Error(`Acesso permitido apenas das ${start} às ${end}.`);
+    }
     return {
       role: 'employee' as const,
-      employee: { id: employeeSnapshot.id, ...employeeSnapshot.data() } as Employee
+      employee
     };
   }
 
@@ -140,6 +148,28 @@ export async function loadAccessProfile(user: User) {
     throw new AdminProfileRequiredError(user.uid);
   }
   return { role: 'admin' as const, employee: null };
+}
+
+export async function recordLoginLog(user: User, profile: Awaited<ReturnType<typeof loadAccessProfile>>) {
+  const { db } = getFirebaseServices();
+  const employeeId = profile.role === 'employee' ? profile.employee.id : user.uid;
+  const employeeNameSnapshot = profile.role === 'employee'
+    ? profile.employee.name
+    : user.displayName ?? user.email ?? 'Administração';
+  const matriculaSnapshot = profile.role === 'employee' ? profile.employee.matricula : 'ADMIN';
+
+  try {
+    await addDoc(collection(db, 'loginLogs'), {
+      uid: user.uid,
+      role: profile.role,
+      employeeId,
+      employeeNameSnapshot,
+      matriculaSnapshot,
+      createdAt: serverTimestamp()
+    });
+  } catch (error) {
+    console.warn('Could not record system login:', error);
+  }
 }
 
 export async function listItems(search: string, cursor?: QueryDocumentSnapshot) {
@@ -765,6 +795,37 @@ export async function listMovements(itemId?: string, cursor?: QueryDocumentSnaps
     base, ...constraints, orderBy('createdAt', 'desc'), ...(cursor ? [startAfter(cursor)] : []), limit(100)
   ));
   const movements = snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as StockMovement);
+  if (!cursor) {
+    const loginConstraints: QueryConstraint[] = [];
+    if (employeeEmail && user) loginConstraints.push(where('employeeId', '==', employeeId));
+    const loginSnapshot = await getDocs(query(
+      collection(db, 'loginLogs'), ...loginConstraints, orderBy('createdAt', 'desc'), limit(100)
+    ));
+    const loginMovements = loginSnapshot.docs.map((entry) => {
+      const data = entry.data();
+      return {
+        id: `login_${entry.id}`,
+        itemId: '',
+        itemNameSnapshot: 'Entrada no sistema',
+        itemCode: 'LOGIN',
+        employeeId: String(data.employeeId ?? ''),
+        employeeNameSnapshot: String(data.employeeNameSnapshot ?? 'Usuário'),
+        matriculaSnapshot: String(data.matriculaSnapshot ?? ''),
+        movementType: 'login',
+        quantity: 0,
+        quantityBefore: 0,
+        quantityAfter: 0,
+        reason: 'Entrada no sistema',
+        createdAt: data.createdAt
+      } as StockMovement;
+    });
+    movements.push(...loginMovements);
+  }
+  movements.sort((a, b) => {
+    const aSeconds = a.createdAt?.seconds ?? 0;
+    const bSeconds = b.createdAt?.seconds ?? 0;
+    return bSeconds - aSeconds;
+  });
   const reversedMovementIds: string[] = [];
   for (let offset = 0; !employeeEmail && offset < movements.length; offset += 30) {
     const movementIds = movements.slice(offset, offset + 30).map(({ id }) => id);
@@ -1183,6 +1244,15 @@ export async function saveEmployee(input: Record<string, unknown>) {
   const matricula = typeof input.matricula === 'string' ? input.matricula.trim() : '';
   const active = input.active !== false;
   if (!name || name.length > 120 || !/^[a-zA-Z0-9._-]{2,32}$/.test(matricula)) throw new Error('Confira nome e matrícula.');
+  const accessStart = typeof input.accessStart === 'string' ? input.accessStart : '';
+  const accessEnd = typeof input.accessEnd === 'string' ? input.accessEnd : '';
+  if ((accessStart && !/^([01]\d|2[0-3]):[0-5]\d$/.test(accessStart)) ||
+      (accessEnd && !/^([01]\d|2[0-3]):[0-5]\d$/.test(accessEnd))) {
+    throw new Error('Informe horários de acesso válidos.');
+  }
+  if (accessStart && accessEnd && accessStart > accessEnd) {
+    throw new Error('O horário inicial não pode ser depois do horário final.');
+  }
   const employeeId = typeof input.employeeId === 'string' && input.employeeId ? input.employeeId : doc(collection(db, 'employees')).id;
   const employeeRef = doc(db, 'employees', employeeId);
   const lookupRef = doc(db, 'employeeLookup', normalize(matricula));
@@ -1220,6 +1290,8 @@ export async function saveEmployee(input: Record<string, unknown>) {
       const employeeData = {
         name, matricula, matriculaNormalized: normalize(matricula), active,
         canAdd: input.canAdd === true, canWithdraw: input.canWithdraw === true,
+        ...(accessStart ? { accessStart } : {}),
+        ...(accessEnd ? { accessEnd } : {}),
         authUid, loginEmail,
         createdAt: employeeSnapshot.exists() ? employeeSnapshot.get('createdAt') : serverTimestamp(),
         updatedAt: serverTimestamp()

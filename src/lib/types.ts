@@ -33,6 +33,8 @@ export type Employee = {
   active: boolean;
   canAdd: boolean;
   canWithdraw: boolean;
+  accessStart?: string;
+  accessEnd?: string;
   authUid?: string;
   loginEmail?: string;
 };
@@ -45,7 +47,7 @@ export type StockMovement = {
   employeeId: string;
   employeeNameSnapshot: string;
   matriculaSnapshot: string;
-  movementType: 'entry' | 'withdrawal' | 'item_created' | 'item_deleted' | 'item_restored';
+  movementType: 'entry' | 'withdrawal' | 'item_created' | 'item_deleted' | 'item_restored' | 'login';
   quantity: number;
   quantityBefore: number;
   quantityAfter: number;

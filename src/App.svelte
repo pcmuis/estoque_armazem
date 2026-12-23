@@ -3,7 +3,7 @@
   import type { QueryDocumentSnapshot } from 'firebase/firestore';
   import {
     ArrowDownLeft, ArrowLeft, ArrowRight, Boxes, Check, ChevronDown, CircleAlert, ClipboardList,
-    LockKeyhole, LogOut, Mic, Minus, PackagePlus, Plus, Search, Settings2, ShieldCheck, Trash2, Upload,
+    LockKeyhole, LogIn, LogOut, Mic, Minus, PackagePlus, Plus, Search, Settings2, ShieldCheck, Trash2, Upload,
     UserRound, Users, Warehouse, Wrench, X
   } from '@lucide/svelte';
   import GeminiLiveChat from './lib/GeminiLiveChat.svelte';
@@ -11,7 +11,7 @@
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
     completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText, undoMovement,
-    buscarHistoricoPeca, diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, resumirHistoricoPeca, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
+    buscarHistoricoPeca, diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, recordLoginLog, resumirHistoricoPeca, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
   import { AlmoxApiError, type AiCadastroChatMessage, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MaintenanceHistoryResult, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
   import type { CustomField, Employee, InventoryItem, StockMovement } from './lib/types';
@@ -149,13 +149,13 @@
   let aiCadastroWarnings = $state<string[]>([]);
   let aiReindexBusy = $state(false);
   let aiReindexProgress = $state({ completed: 0, total: 0 });
-  let employeeDraft = $state({ name: '', matricula: '', password: '', active: true, canAdd: true, canWithdraw: true });
+  let employeeDraft = $state({ name: '', matricula: '', password: '', active: true, canAdd: true, canWithdraw: true, accessStart: '', accessEnd: '' });
   let employeeDraftId = $state('');
   let employeeNeedsAccount = $state(true);
   let chosenImages = $state<File[]>([]);
   let selectedImageIndex = $state(0);
   let historySearch = $state('');
-  let movementTypeFilter = $state<'all' | 'entry' | 'withdrawal' | 'item_created' | 'item_deleted' | 'item_restored'>('all');
+  let movementTypeFilter = $state<'all' | 'entry' | 'withdrawal' | 'item_created' | 'item_deleted' | 'item_restored' | 'login'>('all');
   let historyFromDate = $state('');
   let historyToDate = $state('');
   let reversedMovementIds = $state<string[]>([]);
@@ -199,6 +199,7 @@
     try {
       userRole = profile.role;
       employee = profile.role === 'employee' ? profile.employee : null;
+      void recordLoginLog(currentUser, profile);
       void refreshGeminiStatus();
       if (employee?.canAdd && !employee.canWithdraw) movementType = 'entry';
       else if (employee?.canWithdraw) movementType = 'withdrawal';
@@ -212,10 +213,24 @@
     });
     window.addEventListener('popstate', handleBrowserBack);
     const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible' && userRole) void refreshGeminiStatus();
+      if (document.visibilityState === 'visible' && userRole) {
+        void refreshGeminiStatus();
+        if (userRole === 'employee' && auth?.currentUser) {
+          void loadAccessProfile(auth.currentUser).catch(async (error) => {
+            showError(error);
+            await signOutUser();
+          });
+        }
+      }
     };
     const statusInterval = window.setInterval(() => {
       if (userRole) void refreshGeminiStatus();
+      if (userRole === 'employee' && auth?.currentUser) {
+        void loadAccessProfile(auth.currentUser).catch(async (error) => {
+          showError(error);
+          await signOutUser();
+        });
+      }
     }, 60_000);
     document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
@@ -1481,14 +1496,14 @@
   }
 
   function openNewEmployee() {
-    employeeDraft = { name: '', matricula: '', password: '', active: true, canAdd: true, canWithdraw: true };
+    employeeDraft = { name: '', matricula: '', password: '', active: true, canAdd: true, canWithdraw: true, accessStart: '', accessEnd: '' };
     employeeDraftId = '';
     employeeNeedsAccount = true;
     employeeDialog = true;
   }
 
   function openEditEmployee(person: Employee) {
-    employeeDraft = { name: person.name, matricula: person.matricula, password: '', active: person.active, canAdd: person.canAdd, canWithdraw: person.canWithdraw };
+    employeeDraft = { name: person.name, matricula: person.matricula, password: '', active: person.active, canAdd: person.canAdd, canWithdraw: person.canWithdraw, accessStart: person.accessStart ?? '', accessEnd: person.accessEnd ?? '' };
     employeeDraftId = person.id;
     const expectedEmail = `${person.matricula.toLowerCase()}@staff.estoquearmazem.invalid`;
     employeeNeedsAccount = person.loginEmail !== expectedEmail;
@@ -1643,7 +1658,8 @@
       withdrawal: 'Retirada',
       item_created: 'Item cadastrado',
       item_deleted: 'Item excluído',
-      item_restored: 'Item restaurado'
+      item_restored: 'Item restaurado',
+      login: 'Entrada no sistema'
     })[type];
   }
   function canUndoHistoryMovement(movement: StockMovement) {
@@ -1804,16 +1820,16 @@
       {:else if page === 'employees'}
         <section class="content-section records-page">
           <div class="section-heading"><div><p class="eyebrow">ACESSO INTERNO</p><h2>Cadastro de funcionários</h2></div><button class="primary-action" onclick={openNewEmployee}><Plus size={18} /> Novo funcionário</button></div>
-          <div class="table-scroll"><table><thead><tr><th>NOME</th><th>MATRÍCULA</th><th>ADICIONAR</th><th>RETIRAR</th><th>ACESSO</th><th></th></tr></thead><tbody>
+          <div class="table-scroll"><table><thead><tr><th>NOME</th><th>MATRÍCULA</th><th>ADICIONAR</th><th>RETIRAR</th><th>HORÁRIO</th><th>ACESSO</th><th></th></tr></thead><tbody>
             {#each employees as person (person.id)}
-              <tr><td><strong>{person.name}</strong></td><td>{person.matricula}</td><td>{person.canAdd ? 'Permitido' : 'Não permitido'}</td><td>{person.canWithdraw ? 'Permitido' : 'Não permitido'}</td><td><span class="status-pill" class:status-empty={!person.active}>{person.active ? 'ATIVO' : 'DESATIVADO'}</span></td><td><button class="icon-action" aria-label="Editar funcionário" title="Editar funcionário" onclick={() => openEditEmployee(person)}><Settings2 size={18} /></button></td></tr>
-            {:else}<tr><td colspan="6"><p class="empty-state">Nenhum funcionário cadastrado.</p></td></tr>{/each}
+              <tr><td><strong>{person.name}</strong></td><td>{person.matricula}</td><td>{person.canAdd ? 'Permitido' : 'Não permitido'}</td><td>{person.canWithdraw ? 'Permitido' : 'Não permitido'}</td><td>{person.accessStart && person.accessEnd ? `${person.accessStart}–${person.accessEnd}` : 'Sem bloqueio'}</td><td><span class="status-pill" class:status-empty={!person.active}>{person.active ? 'ATIVO' : 'DESATIVADO'}</span></td><td><button class="icon-action" aria-label="Editar funcionário" title="Editar funcionário" onclick={() => openEditEmployee(person)}><Settings2 size={18} /></button></td></tr>
+            {:else}<tr><td colspan="7"><p class="empty-state">Nenhum funcionário cadastrado.</p></td></tr>{/each}
           </tbody></table></div>
         </section>
       {:else}
         <section class="content-section records-page">
           <div class="section-heading"><div><p class="eyebrow">AUDITORIA</p><h2>Histórico imutável</h2></div></div>
-          <div class="toolbar movement-filters"><div class="search-box"><Search size={19} /><input bind:value={historySearch} placeholder="Filtrar funcionário, matrícula, item ou código" /></div><select aria-label="Tipo de movimentação" bind:value={movementTypeFilter}><option value="all">Todos os tipos</option><option value="entry">Entradas</option><option value="withdrawal">Retiradas</option><option value="item_created">Cadastros</option><option value="item_deleted">Exclusões</option><option value="item_restored">Restaurações</option></select><label class="date-filter">DE<input type="date" bind:value={historyFromDate} /></label><label class="date-filter">ATÉ<input type="date" bind:value={historyToDate} /></label><button class="quiet-button" onclick={loadMovementPage}>Atualizar <ChevronDown size={16} /></button></div>
+          <div class="toolbar movement-filters"><div class="search-box"><Search size={19} /><input bind:value={historySearch} placeholder="Filtrar funcionário, matrícula, item ou código" /></div><select aria-label="Tipo de movimentação" bind:value={movementTypeFilter}><option value="all">Todos os tipos</option><option value="login">Entradas no sistema</option><option value="entry">Entradas</option><option value="withdrawal">Retiradas</option><option value="item_created">Cadastros</option><option value="item_deleted">Exclusões</option><option value="item_restored">Restaurações</option></select><label class="date-filter">DE<input type="date" bind:value={historyFromDate} /></label><label class="date-filter">ATÉ<input type="date" bind:value={historyToDate} /></label><button class="quiet-button" onclick={loadMovementPage}>Atualizar <ChevronDown size={16} /></button></div>
           {#if filteredMovements.length}{@render MovementList(filteredMovements)}{:else}<p class="empty-state">Nenhuma movimentação corresponde ao filtro.</p>{/if}
           {#if hasMoreMovements}<button class="load-more" onclick={loadMoreMovements} disabled={loadingMoreMovements}>{loadingMoreMovements ? 'CARREGANDO...' : 'CARREGAR MAIS MOVIMENTAÇÕES'} <ChevronDown size={18} /></button>{/if}
         </section>
@@ -2112,6 +2128,9 @@
       <form class="dialog-form" onsubmit={submitEmployee}>
         <div class="form-grid"><label class="wide-field">Nome completo<input bind:value={employeeDraft.name} maxlength="120" required /></label><label class="wide-field">Matrícula<input bind:value={employeeDraft.matricula} maxlength="32" disabled={!employeeNeedsAccount} required /></label>
           {#if employeeNeedsAccount}<label class="wide-field">Senha inicial do mantenedor<input type="password" bind:value={employeeDraft.password} minlength="6" autocomplete="new-password" required /><span class="form-hint">Necessária para criar o acesso deste mantenedor. Ele entrará com matrícula e senha.</span></label>{/if}
+          <label>Início do horário permitido<input type="time" bind:value={employeeDraft.accessStart} /></label>
+          <label>Fim do horário permitido<input type="time" bind:value={employeeDraft.accessEnd} /></label>
+          <span class="form-hint wide-field">Deixe os dois horários vazios para acesso sem bloqueio. A zona usada é Brasília (America/São_Paulo).</span>
           <label class="check-label"><input type="checkbox" bind:checked={employeeDraft.active} /> Acesso ativo</label><label class="check-label"><input type="checkbox" bind:checked={employeeDraft.canAdd} /> Pode adicionar materiais</label><label class="check-label"><input type="checkbox" bind:checked={employeeDraft.canWithdraw} /> Pode retirar materiais</label></div>
         {#if errorMessage}<p class="form-message error-message" role="alert">{errorMessage}</p>{@render ErrorActions()}{/if}
         <div class="dialog-actions"><button class="quiet-button" type="button" onclick={() => employeeDialog = false}>Cancelar</button><button class="primary-action" type="submit" disabled={busy}>{busy ? 'SALVANDO...' : 'SALVAR FUNCIONÁRIO'} <Check size={17} /></button></div>
@@ -2386,7 +2405,8 @@
     {#each entries as movement (movement.id)}
       <article class="movement-row">
         <span class="movement-icon" class:movement-in={movement.movementType === 'entry' || movement.movementType === 'item_created' || movement.movementType === 'item_restored'}>
-          {#if movement.movementType === 'entry' || movement.movementType === 'item_created' || movement.movementType === 'item_restored'}<PackagePlus size={18} />
+          {#if movement.movementType === 'login'}<LogIn size={18} />
+          {:else if movement.movementType === 'entry' || movement.movementType === 'item_created' || movement.movementType === 'item_restored'}<PackagePlus size={18} />
           {:else if movement.movementType === 'withdrawal'}<ArrowDownLeft size={18} />
           {:else}<Trash2 size={18} />{/if}
         </span>
@@ -2396,7 +2416,10 @@
           <small>{movement.reason || movementLabel(movement.movementType)} · {formatDate(movement.createdAt?.seconds)}</small>
         </div>
         <div class="movement-quantity" class:entry-quantity={movement.movementType === 'entry' || movement.movementType === 'item_created' || movement.movementType === 'item_restored'}>
-          {#if movement.movementType === 'entry' || movement.movementType === 'withdrawal'}
+          {#if movement.movementType === 'login'}
+            <strong>ENTROU</strong>
+            <small>Acesso ao sistema</small>
+          {:else if movement.movementType === 'entry' || movement.movementType === 'withdrawal'}
             <strong>{movement.movementType === 'entry' ? '+' : '−'}{movement.quantity}</strong>
             <small>{movement.quantityBefore} → {movement.quantityAfter}</small>
           {:else}

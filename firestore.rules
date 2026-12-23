@@ -365,6 +365,28 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    match /loginLogs/{logId} {
+      allow read: if isAdmin()
+        || (isEmployee() && resource.data.employeeId == employeeId());
+      allow create: if (
+          (isAdmin() || isEmployee())
+          && request.resource.data.keys().hasOnly([
+            'uid', 'role', 'employeeId', 'employeeNameSnapshot',
+            'matriculaSnapshot', 'createdAt'
+          ])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.employeeNameSnapshot is string
+          && request.resource.data.matriculaSnapshot is string
+          && ((isAdmin()
+              && request.resource.data.role == 'admin'
+              && request.resource.data.employeeId == request.auth.uid)
+            || (isEmployee()
+              && request.resource.data.role == 'employee'
+              && request.resource.data.employeeId == employeeId()));
+      allow update, delete: if false;
+    }
+
     match /locations/{locationId} {
       allow read: if signedIn();
       allow write: if isAdmin();
