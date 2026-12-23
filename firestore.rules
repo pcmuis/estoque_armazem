@@ -238,6 +238,11 @@ service cloud.firestore {
         && (!existsAfter(itemPath) || getAfter(itemPath).data.codeKey != code);
     }
 
+    function itemDeletionEventId(itemId) {
+      let itemPath = /databases/$(database)/documents/items/$(itemId);
+      return 'item_deleted_' + itemId + '_' + get(itemPath).data.get('deletionVersion', '0');
+    }
+
     function validEmployeeItemAuditData(movementId, movement) {
       let itemPath = /databases/$(database)/documents/items/$(movement.itemId);
       let employee = get(employeePath()).data;
@@ -275,8 +280,7 @@ service cloud.firestore {
             && getAfter(itemPath).data.unit == movement.unitSnapshot
             && movement.itemSnapshot == getAfter(itemPath).data)
           || (movement.movementType == 'item_deleted'
-            && (movementId == 'item_deleted_' + movement.itemId
-              || movementId.matches('^item_deleted_' + movement.itemId + '_[A-Za-z0-9-]{36}$'))
+            && movementId == itemDeletionEventId(movement.itemId)
             && exists(itemPath)
             && !existsAfter(itemPath)
             && get(itemPath).data.name == movement.itemNameSnapshot
@@ -291,7 +295,7 @@ service cloud.firestore {
     }
 
     function validEmployeeItemDelete(itemId) {
-      let movementId = 'item_deleted_' + itemId;
+      let movementId = itemDeletionEventId(itemId);
       let movementPath = /databases/$(database)/documents/stockMovements/$(movementId);
       return isEmployee()
         && existsAfter(movementPath)

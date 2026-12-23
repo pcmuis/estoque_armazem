@@ -9,6 +9,7 @@ import {
 import { getEmployeeAccountAuth, getFirebaseServices } from './firebase';
 import { createTimedCache } from './item-cache';
 import { getItemSearchText } from './item-search';
+import { createItemDeletionEventId } from './item-deletion';
 import { canUndoMovement, inverseMovementType } from './movement-undo';
 import { isEmployeeWithinAccessSchedule, isValidAccessTime } from './access-schedule';
 import type { Employee, InventoryItem, StockMovement } from './types';
@@ -1025,7 +1026,12 @@ export async function undoMovement(movementId: string) {
       if (codeSnapshot.exists() && codeSnapshot.get('itemId') !== original.itemId) {
         throw new Error('O código deste item já está sendo usado por outro item.');
       }
-      transaction.set(itemRef, snapshot);
+      const deletionVersion = Number(snapshot.deletionVersion ?? '0');
+      if (!Number.isSafeInteger(deletionVersion) || deletionVersion < 0) {
+        throw new Error('A versão de exclusão do item é inválida.');
+      }
+      const restoredItem = { ...snapshot, deletionVersion: String(deletionVersion + 1) };
+      transaction.set(itemRef, restoredItem);
       transaction.set(codeRef, {
         itemId: original.itemId,
         ...(isGeneratedItemCode(original.itemCode) ? { generated: true } : {})
@@ -1033,7 +1039,7 @@ export async function undoMovement(movementId: string) {
       transaction.set(reversalRef, {
         ...reversedMovement,
         movementType: 'item_restored',
-        itemSnapshot: snapshot
+        itemSnapshot: restoredItem
       });
       return;
     }
@@ -1456,7 +1462,6 @@ export async function deleteItem(itemId: string) {
   const user = auth.currentUser;
   if (!user) throw new Error('Entre no sistema para excluir itens.');
   const itemRef = doc(db, 'items', itemId);
-  const deletionEventRef = doc(db, 'stockMovements', `item_deleted_${itemId}_${crypto.randomUUID()}`);
   const employeeEmail = isEmployeeEmail(user.email);
   const employeeAccess = employeeEmail ? await getDoc(doc(db, 'employeeAuth', user.uid)) : undefined;
   if (employeeEmail && (!employeeAccess?.exists() || employeeAccess.get('active') !== true)) {
@@ -1470,6 +1475,13 @@ export async function deleteItem(itemId: string) {
       employeeRef ? transaction.get(employeeRef) : Promise.resolve(undefined)
     ]);
     if (!currentItem.exists()) throw new Error('Item não encontrado.');
+    const rawDeletionVersion = currentItem.get('deletionVersion');
+    const deletionVersion = rawDeletionVersion === undefined ? '0' : String(rawDeletionVersion);
+    if (!/^\d+$/.test(deletionVersion)) throw new Error('A versão de exclusão do item é inválida.');
+    const deletionEventRef = doc(db, 'stockMovements', createItemDeletionEventId(
+      itemId,
+      deletionVersion
+    ));
     const employee = employeeSnapshot?.data();
     if (employeeEmail && (!employee || employee.authUid !== user.uid || employee.active !== true)) {
       throw new Error('Funcionário inativo.');
