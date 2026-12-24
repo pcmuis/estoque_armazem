@@ -335,7 +335,11 @@ service cloud.firestore {
       allow read: if isAdmin() || isEmployee();
       allow create: if isAdmin() || validEmployeeItemCode(code);
       allow update: if isAdmin() || (resource.data.itemId == request.resource.data.itemId && validEmployeeItemCode(code));
-      allow delete: if isAdmin() || (
+      allow delete: if isAdmin()
+        || (isEmployee()
+          && resource.data.itemId is string
+          && !exists(/databases/$(database)/documents/items/$(resource.data.itemId)))
+        || (
         (!('generated' in resource.data) || resource.data.generated != true)
         && employeeCanDeleteItemCode(code)
       );
@@ -366,7 +370,10 @@ service cloud.firestore {
       allow create: if isAdmin() || validEmployeeMovement(movementId)
         || validEmployeeInitialMovement(movementId, request.resource.data.itemId, request.resource.data)
         || validEmployeeItemAudit(movementId);
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isAdmin() || (isEmployee()
+        && resource.data.itemId is string
+        && !exists(/databases/$(database)/documents/items/$(resource.data.itemId)));
     }
 
     match /loginLogs/{logId} {
@@ -388,7 +395,8 @@ service cloud.firestore {
             || (isEmployee()
               && request.resource.data.role == 'employee'
               && request.resource.data.employeeId == employeeId())));
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isAdmin();
     }
 
     match /locations/{locationId} {

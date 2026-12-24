@@ -4,7 +4,8 @@ import {
 } from 'firebase/auth';
 import {
   addDoc, collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction,
-  serverTimestamp, startAfter, Timestamp, updateDoc, where, type QueryConstraint, type QueryDocumentSnapshot
+  serverTimestamp, startAfter, Timestamp, updateDoc, where, writeBatch,
+  type Query, type QueryConstraint, type QueryDocumentSnapshot
 } from 'firebase/firestore';
 import { getEmployeeAccountAuth, getFirebaseServices } from './firebase';
 import { createTimedCache } from './item-cache';
@@ -83,6 +84,17 @@ async function loadItemPages(activeOnly: boolean) {
 async function getCachedItemPages(activeOnly: boolean) {
   const cache = activeOnly ? activeItemsCache : adminItemsCache;
   return cache.get(() => loadItemPages(activeOnly));
+}
+
+async function deleteQueryDocuments(reference: Query) {
+  const { db } = getFirebaseServices();
+  while (true) {
+    const snapshot = await getDocs(query(reference, limit(400)));
+    if (snapshot.empty) return;
+    const batch = writeBatch(db);
+    snapshot.docs.forEach((entry) => batch.delete(entry.ref));
+    await batch.commit();
+  }
 }
 
 function validQuantity(value: number) {
@@ -1325,6 +1337,47 @@ export async function saveEmployee(input: Record<string, unknown>) {
   return { data: { employeeId } };
 }
 
+export async function deleteEmployee(employeeId: string) {
+  const { auth, db } = getFirebaseServices();
+  const user = auth.currentUser;
+  if (!user || (await loadAccessProfile(user)).role !== 'admin') {
+    throw new Error('Somente administradores podem excluir funcionários.');
+  }
+
+  const employeeRef = doc(db, 'employees', employeeId);
+  const employeeSnapshot = await getDoc(employeeRef);
+  if (!employeeSnapshot.exists()) throw new Error('Funcionário não encontrado.');
+  const employee = employeeSnapshot.data();
+  const authUid = typeof employee.authUid === 'string' ? employee.authUid : '';
+  const matricula = typeof employee.matricula === 'string' ? employee.matricula : '';
+
+  if (authUid) {
+    const response = await fetch('/api/employees/delete', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${await user.getIdToken()}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ employeeId })
+    });
+    const result = await response.json() as { error?: string };
+    if (!response.ok) throw new Error(result.error ?? 'Não foi possível excluir o acesso do funcionário.');
+  }
+
+  await Promise.all([
+    deleteQueryDocuments(query(collection(db, 'stockMovements'), where('employeeId', '==', employeeId))),
+    deleteQueryDocuments(query(collection(db, 'loginLogs'), where('employeeId', '==', employeeId))),
+    deleteQueryDocuments(query(collection(db, 'employeeAuth'), where('employeeId', '==', employeeId))),
+    deleteQueryDocuments(query(collection(db, 'employeeLookup'), where('employeeId', '==', employeeId)))
+  ]);
+
+  const batch = writeBatch(db);
+  batch.delete(employeeRef);
+  if (authUid) batch.delete(doc(db, 'employeeAuth', authUid));
+  if (matricula) batch.delete(doc(db, 'employeeLookup', normalize(matricula)));
+  await batch.commit();
+}
+
 async function decodeImage(file: Blob) {
   try {
     const bitmap = await createImageBitmap(file);
@@ -1509,6 +1562,10 @@ export async function deleteItem(itemId: string) {
         !isGeneratedItemCode(String(currentItem.get('code')))) transaction.delete(codeRef);
     transaction.delete(itemRef);
   });
+  await Promise.all([
+    deleteQueryDocuments(query(collection(db, 'stockMovements'), where('itemId', '==', itemId))),
+    deleteQueryDocuments(query(collection(db, 'itemCodes'), where('itemId', '==', itemId)))
+  ]);
   invalidateItemCaches();
 }
 

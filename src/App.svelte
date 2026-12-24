@@ -10,7 +10,7 @@
   import { onAuthStateChanged, type User } from 'firebase/auth';
   import { auth, db, firebaseConfigured } from './lib/firebase';
   import {
-    completeItemWithAi, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText, undoMovement,
+    completeItemWithAi, deleteEmployee, deleteItem, deleteStoredImages, getAiCadastroStatus, getDashboardSummary, getStoredImageForAi, listItems, listMovements, loadAccessProfile, loadActiveItem, loadAllAdminItems, loadEmployees, passwordReset, recordMovement, reindexMissingSearchText, undoMovement,
     buscarHistoricoPeca, diagnoseAlmoxarifado, getGeminiStatus, recordAlmoxMovement, recordLoginLog, resumirHistoricoPeca, saveEmployee, saveItem, searchAlmoxarifado, searchAlmoxarifadoWithAi, signInAdmin, signInEmployee, signOutUser, testGeminiStatus, uploadLegacyImage, uploadOptimizedImage
   } from './lib/api';
   import { AlmoxApiError, type AiCadastroChatMessage, type AiCadastroSuggestion, type AlmoxAiSearchResult, type GeminiStatus, type MaintenanceHistoryResult, type MovableWarehouseItem, type WarehouseDiagnosis, type WarehouseSearchItem, type WarehouseSearchResult } from './lib/api';
@@ -1480,10 +1480,18 @@
   }
 
   async function removeItem(item: InventoryItem) {
-    if (!window.confirm(`Excluir "${item.name}"? O histórico de movimentações será mantido.`)) return;
+    if (!window.confirm(`Excluir "${item.name}"? O histórico e as imagens deste item também serão removidos.`)) return;
     busy = true;
     clearMessages();
     try {
+      const objectKeys = [...new Set([
+        ...(item.imageObjectKeys ?? []),
+        item.imageObjectKey,
+        ...itemImages(item).map((imageUrl) => storedImageObjectKey(imageUrl, item.id) ?? '')
+      ].filter((key): key is string => typeof key === 'string' && key.length > 0))];
+      for (let offset = 0; offset < objectKeys.length; offset += 6) {
+        await deleteStoredImages(objectKeys.slice(offset, offset + 6));
+      }
       await deleteItem(item.id);
       if (selectedItem?.id === item.id) selectedItem = null;
       successMessage = 'Peça excluída.';
@@ -1521,6 +1529,20 @@
       await loadEmployeesPage();
     } catch (error) { showError(error); }
     finally { busy = false; }
+  }
+
+  async function removeEmployee(person: Employee) {
+    if (!window.confirm(`Excluir ${person.name}? O acesso, o histórico e os registros de entrada também serão removidos.`)) return;
+    busy = true;
+    clearMessages();
+    try {
+      await deleteEmployee(person.id);
+      successMessage = 'Funcionário excluído.';
+    } catch (error) { showError(error); }
+    finally {
+      await loadAdminData();
+      busy = false;
+    }
   }
 
   function openAdminMovement(item: InventoryItem, type: 'entry' | 'withdrawal') {
@@ -1822,7 +1844,7 @@
           <div class="section-heading"><div><p class="eyebrow">ACESSO INTERNO</p><h2>Cadastro de funcionários</h2></div><button class="primary-action" onclick={openNewEmployee}><Plus size={18} /> Novo funcionário</button></div>
           <div class="table-scroll"><table><thead><tr><th>NOME</th><th>MATRÍCULA</th><th>ADICIONAR</th><th>RETIRAR</th><th>HORÁRIO</th><th>ACESSO</th><th></th></tr></thead><tbody>
             {#each employees as person (person.id)}
-              <tr><td><strong>{person.name}</strong></td><td>{person.matricula}</td><td>{person.canAdd ? 'Permitido' : 'Não permitido'}</td><td>{person.canWithdraw ? 'Permitido' : 'Não permitido'}</td><td>{person.accessStart && person.accessEnd ? `${person.accessStart}–${person.accessEnd}` : 'Sem bloqueio'}</td><td><span class="status-pill" class:status-empty={!person.active}>{person.active ? 'ATIVO' : 'DESATIVADO'}</span></td><td><button class="icon-action" aria-label="Editar funcionário" title="Editar funcionário" onclick={() => openEditEmployee(person)}><Settings2 size={18} /></button></td></tr>
+              <tr><td><strong>{person.name}</strong></td><td>{person.matricula}</td><td>{person.canAdd ? 'Permitido' : 'Não permitido'}</td><td>{person.canWithdraw ? 'Permitido' : 'Não permitido'}</td><td>{person.accessStart && person.accessEnd ? `${person.accessStart}–${person.accessEnd}` : 'Sem bloqueio'}</td><td><span class="status-pill" class:status-empty={!person.active}>{person.active ? 'ATIVO' : 'DESATIVADO'}</span></td><td><div class="row-actions"><button class="icon-action" aria-label="Editar funcionário" title="Editar funcionário" onclick={() => openEditEmployee(person)} disabled={busy}><Settings2 size={18} /></button><button class="icon-action" aria-label={`Excluir funcionário ${person.name}`} title="Excluir funcionário" onclick={() => removeEmployee(person)} disabled={busy}><Trash2 size={17} /></button></div></td></tr>
             {:else}<tr><td colspan="7"><p class="empty-state">Nenhum funcionário cadastrado.</p></td></tr>{/each}
           </tbody></table></div>
         </section>

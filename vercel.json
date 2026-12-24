@@ -6,6 +6,14 @@
   },
   "rewrites": [
     {
+      "source": "/api/images/delete",
+      "destination": "/api/delete"
+    },
+    {
+      "source": "/api/employees/delete",
+      "destination": "/api/delete"
+    },
+    {
       "source": "/api/historico/buscar",
       "destination": "/api/ai/buscar"
     }

@@ -144,3 +144,13 @@ test('rewrites the public history GET path to the authenticated existing functio
     source === '/api/historico/buscar' && destination === '/api/ai/buscar'
   ));
 });
+
+test('rewrites image and employee deletion paths to the shared deletion function', () => {
+  const config = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
+
+  for (const source of ['/api/images/delete', '/api/employees/delete']) {
+    assert.ok(config.rewrites.some((rewrite) =>
+      rewrite.source === source && rewrite.destination === '/api/delete'
+    ));
+  }
+});

@@ -2,7 +2,8 @@ import { SignJWT, importPKCS8 } from 'jose';
 
 const googleScopes = [
   'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/datastore'
+  'https://www.googleapis.com/auth/datastore',
+  'https://www.googleapis.com/auth/identitytoolkit'
 ].join(' ');
 const tokenEndpoint = 'https://oauth2.googleapis.com/token';
 const sheetCacheTtl = 60_000;
@@ -144,6 +145,26 @@ export async function readGoogleFirestoreDocument(projectId: string, documentPat
     throw new Error(`Não foi possível verificar o perfil no Firestore (HTTP ${response.status}).`);
   }
   return await response.json() as { fields?: Record<string, { stringValue?: string; booleanValue?: boolean }> };
+}
+
+export async function deleteGoogleAuthUser(projectId: string, localId: string) {
+  const accessToken = await getGoogleAccessToken();
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:delete`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ localId })
+  });
+  if (response.status === 400) {
+    const body = await response.json() as { error?: { message?: string } };
+    if (body.error?.message === 'USER_NOT_FOUND') return;
+  }
+  if (!response.ok) {
+    throw new Error(`Não foi possível excluir a conta no Firebase Authentication (HTTP ${response.status}).`);
+  }
 }
 
 export async function queryGoogleFirestore(

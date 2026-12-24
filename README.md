@@ -116,6 +116,7 @@ Anote o e-mail da conta criada. Ele termina em `iam.gserviceaccount.com`. Esse a
 - Nunca coloque o conteúdo no frontend.
 - Não use o `.env` versionado para a chave real.
 - A chave também dá acesso ao Firestore; trate-a como uma credencial administrativa.
+- Para remover contas de mantenedores, ative a **Identity Toolkit API** e conceda à conta de serviço a função **Firebase Authentication Admin** no projeto.
 
 ### 4. Compartilhar a planilha
 
@@ -216,15 +217,15 @@ O administrador cadastra cada mantenedor no painel e define uma senha inicial de
 
 Uma matrícula sozinha não autentica uma pessoa: ela é um identificador público e qualquer pessoa poderia informar a matrícula de outra, registrar movimentações e falsificar o histórico. Por isso, a matrícula é vinculada a uma conta do Firebase Authentication e exige senha. Não há fluxo de acesso por matrícula sem senha.
 
-Mantenedores podem consultar itens ativos, cadastrar materiais, editar os dados dos itens e excluir peças. Administradores também podem editar e excluir itens. O código de cada novo item é gerado automaticamente em sequência (`ITEM-000001`, `ITEM-000002`...) usando um contador transacional do Firestore; códigos gerados continuam reservados mesmo após excluir o item. A quantidade do estoque continua sendo alterada somente por movimentações, para preservar o histórico; entradas e retiradas de mantenedores respeitam as permissões configuradas pelo administrador. O histórico registra entradas, retiradas, cadastros e exclusões de itens. Excluir um item não apaga seu histórico de movimentações.
+Mantenedores podem consultar itens ativos, cadastrar materiais, editar os dados dos itens e excluir peças. Administradores também podem editar e excluir itens e funcionários. Excluir um item remove seus registros de movimentação, códigos vinculados e imagens no R2. Excluir um funcionário remove sua conta de acesso, cadastro, matrícula, registros de entrada e movimentações. O código de cada novo item é gerado automaticamente em sequência (`ITEM-000001`, `ITEM-000002`...) usando um contador transacional do Firestore; códigos gerados continuam reservados mesmo após excluir o item. A quantidade do estoque continua sendo alterada somente por movimentações; entradas e retiradas de mantenedores respeitam as permissões configuradas pelo administrador.
 
 ### Reverter ações pelo histórico
 
-No painel administrativo, a tela **Movimentações** oferece **Desfazer** para entradas, retiradas, cadastros e exclusões. O sistema mantém o registro original e acrescenta um estorno ao histórico; cada ação só pode ser revertida uma vez. O estorno de uma entrada é bloqueado se deixar o estoque negativo. Um cadastro só pode ser desfeito se o item continuar igual ao original; uma exclusão pode ser desfeita se o código ainda estiver disponível. Itens excluídos após esta atualização mantêm suas imagens no R2 para que possam ser restaurados. Exclusões antigas, sem cópia completa do item no histórico, não podem ser restauradas pelo botão.
+No painel administrativo, a tela **Movimentações** oferece **Desfazer** para entradas, retiradas e cadastros. O sistema mantém o registro original e acrescenta um estorno ao histórico; cada ação só pode ser revertida uma vez. O estorno de uma entrada é bloqueado se deixar o estoque negativo. Um cadastro só pode ser desfeito se o item continuar igual ao original. Ao excluir um item, seus registros de movimentação e imagens são removidos permanentemente e não podem ser restaurados pelo histórico.
 
 ## Imagens
 
-Cada item aceita até seis imagens, comprimidas no navegador (até 250 KiB por imagem) e enviadas ao R2 pelas funções de servidor do Vercel. Envios com falha temporária são repetidos com a mesma chave para não criar arquivos duplicados. O Firestore guarda apenas a URL pública e a chave do objeto para possibilitar a remoção quando uma imagem é substituída. As imagens de itens excluídos são preservadas no R2 para permitir a restauração pelo histórico. Imagens antigas em formato base64 são migradas automaticamente para o R2 quando o item é salvo novamente.
+Cada item aceita até seis imagens, comprimidas no navegador (até 250 KiB por imagem) e enviadas ao R2 pelas funções de servidor do Vercel. Envios com falha temporária são repetidos com a mesma chave para não criar arquivos duplicados. O Firestore guarda apenas a URL pública e a chave do objeto para possibilitar a remoção quando uma imagem é substituída ou o item é excluído. Imagens antigas em formato base64 são migradas automaticamente para o R2 quando o item é salvo novamente.
 
 ## Busca do catálogo
 
